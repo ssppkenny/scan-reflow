@@ -57,3 +57,14 @@ against brute force.
 - [x] 14. Document the notebook in README.md and record marimo facts in
       CLAUDE.md.
   Check: `pixi run marimo check notebooks/enclosure_demo.py`
+
+## Page segmentation application
+
+- [x] 15. Add opencv to pixi; `page_segmentation` module: connected
+      components (Otsu binarization, `connectedComponentsWithStats`)
+      -> `(l, r, b, t)` rectangles; drop every fully enclosed rectangle
+      (inner only, no size threshold) via `enclosure_py.find_enclosures`.
+  Check: `pixi run test-py`
+- [x] 16. Document the segmentation module in README.md and record
+      opencv facts in CLAUDE.md.
+  Check: `pixi run test-py && pixi run test`

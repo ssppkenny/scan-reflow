@@ -6,7 +6,7 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
 ## Environment
 
 - Project root: `/Users/sergey.mikhno/code/python/new_enclosure`
-- Not a git repository.
+- Git repository, branch `main` (initial commit `88bcd70`).
 - Spec source: `Enclosure.tex` (863 lines) — read it before implementing
   a section; do not guess algorithm details from memory.
 - `pixi` 0.87.0 at `/opt/homebrew/bin/pixi` — task runner / workspace.
@@ -33,3 +33,9 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   `pixi run marimo check notebooks/enclosure_demo.py`; execute headlessly
   with `pixi run python notebooks/enclosure_demo.py` (needs the extension
   built first).
+- OpenCV 5.1.0 (conda-forge `opencv`) + numpy 2.5.5 in the pixi env.
+  Page-segmentation application: `page_segmentation/` package (Otsu
+  binarization + `cv2.connectedComponentsWithStats` -> `(l, r, b, t)`
+  rectangles, exclusive `r`/`t`; drop fully enclosed rectangles, inner
+  only, via `enclosure_py.find_enclosures`). Root `conftest.py` puts the
+  project root on `sys.path` for pytest. Tests: `tests_py/test_segmentation.py`.

@@ -65,6 +65,27 @@ in `tests_py/`.
 Note: the pixi env pins Python to 3.14 because PyO3 0.26 supports up to
 3.14; bump `pyo3` in `crates/enclosure-py/Cargo.toml` to lift the pin.
 
+## Page segmentation
+
+`page_segmentation` (Python, OpenCV) segments a page image and drops
+components enclosed by another one — inner only, no size threshold:
+
+```python
+import cv2
+from page_segmentation import segment_page
+
+image = cv2.imread("page.png", cv2.IMREAD_GRAYSCALE)
+rects = segment_page(image)  # list of (l, r, b, t), exclusive r/t
+```
+
+`segment_page` binarizes with Otsu thresholding, finds connected
+components via `cv2.connectedComponentsWithStats`, converts each
+bounding box to an `(l, r, b, t)` rectangle, and removes every fully
+enclosed rectangle using `enclosure_py.find_enclosures`.
+`rectangles_from_components`, `filter_enclosed`, and `remove_enclosed`
+expose the individual stages. Requires the extension built first
+(`pixi run maturin develop ...`); tests in `tests_py/test_segmentation.py`.
+
 ## Running
 
 ```sh
