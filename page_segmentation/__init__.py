@@ -27,10 +27,12 @@ except ImportError as exc:  # pragma: no cover - build-time state
     ) from exc
 
 __all__ = [
+    "StraightenResult",
     "rectangles_from_components",
     "filter_enclosed",
     "remove_enclosed",
     "segment_page",
+    "straighten_page",
 ]
 
 
@@ -92,7 +94,18 @@ def remove_enclosed(
 
 
 def segment_page(
-    image: np.ndarray, connectivity: int = 8
+    image: np.ndarray, connectivity: int = 8, straighten: bool = False
 ) -> list[tuple[int, int, int, int]]:
-    """Segment a page image: component rectangles minus enclosed ones."""
+    """Segment a page image: component rectangles minus enclosed ones.
+
+    With ``straighten=True``, :func:`straighten_page` runs first and the
+    straightened image is segmented. The default stays ``False``.
+    """
+    if straighten:
+        image = straighten_page(image).image
     return remove_enclosed(rectangles_from_components(image, connectivity))
+
+
+# Imported last: page_segmentation.straighten imports _to_grayscale from
+# this package, so it can only load once that name is defined above.
+from .straighten import StraightenResult, straighten_page

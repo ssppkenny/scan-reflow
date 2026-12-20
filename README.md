@@ -108,6 +108,100 @@ of the package works without the binding. Install the binding with
 3.5.28; needs PyPI access, so run it outside the sandbox). Tests stub
 `djvu.decode`; see `tests_py/test_djvu_segmentation.py`.
 
+### Page straightening
+
+`page_segmentation.straighten` straightens a scanned page before
+segmentation — quarter turns (90°/180° orientation), fine skew, and
+curvature dewarp — implementing the algorithms and constants in
+`STRAIGHTEN.md` (numpy + OpenCV only):
+
+```python
+from page_segmentation import segment_page, straighten_page
+
+result = straighten_page(image)  # StraightenResult
+rects = segment_page(image, straighten=True)  # straightens first
+```
+
+`StraightenResult` carries the straightened grayscale `image`,
+`quarter_turns`, `skew_deg`, `dewarped`, and `lines_used`. Helpers:
+`detect_quarter_turns`, `estimate_skew`, `rotate_image`,
+`fit_text_lines`, `dewarp`, and `line_curvature` (per-line peak-to-peak
+curvature, in pixels). On `archimedes.djvu` page 23 the median
+curvature drops from 8.8 to 0.6 px after dewarping. Tests in
+`tests_py/test_straighten.py` and `tests_py/test_straighten_real.py`.
+
+## Reflow prototype app (Flet)
+
+`pixi run app` (or `pixi run app archimedes.djvu`) opens a desktop app:
+open a DjVu file, browse pages (buttons, slider, arrow keys), press
+**Segment** (or `S`). The left pane shows the straightened page with the
+analysis drawn on it (regions by kind, baselines, words, letters numbered
+in reading order); the right pane shows the page reflowed for the chosen
+width and zoom. The first run downloads the Flet desktop client
+(`~/.flet`).
+
+Pipeline per page (`page_segmentation/book.py`, about 0.3 s per page):
+
+1. `straighten_page` (orientation, deskew, dewarp; see `STRAIGHTEN.md`).
+2. `layout.py`: PP-DocLayout-S (PaddlePaddle, Apache-2.0, 4.7 MB ONNX,
+   fixed 480×480 input, 23 classes, about 15 ms on CPU) via onnxruntime.
+   Without the model file the whole text block is one text region.
+   Fetch it with `pixi run get-model`.
+3. `textlayout.py` + `metrics.py`: **no fixed thresholds**; every
+   threshold is measured on the page and on each text region (Docstrum
+   style). Character sizes come from the dominant peak of the component-height
+   histogram (whole-pixel Freedman–Diaconis bins, deepest valleys on
+   either side), letter vs word gaps from Otsu on log gaps to the nearest
+   same-row neighbour inside a region, the smear width from the Tukey fence
+   of word gaps, the line pitch from the highest autocorrelation peak of
+   the row profile ("heartbeat"), and the accent limit from half the
+   whitespace between lines. A region set in another font (caption,
+   footnote, heading) gets its own statistics. Steps: assign components to
+   regions; recover text the detector missed; merge regions holding one
+   line (same kind, gutter test by majority of shared lines); give text
+   lines back to text regions (an inline formula boxed inside a paragraph
+   stays inline); lines by smearing + same-row closure, touching lines
+   split at profile valleys, rows closer than half a pitch merged
+   (fractions, sub/superscripts: Lin et al. 2013, Aly et al. 2008); words
+   by Otsu on log(1+gap/x-height). Reading order: Breuel's rules plus a
+   column-evidence rule (a centred formula above a short line is one
+   column; a caption under a figure beside the text is a column).
+4. `orientation.py`: threshold-free orientation votes (projection score
+   for 90°, ragged-right paragraphs for 180°). A book decides once from
+   up to 5 sample pages (`BookSession.quarter_turns`); the old per-page
+   ink-above/below test flipped 75 of 337 archimedes pages.
+5. `reflow.py`: words moved as images (only their own ink), paragraphs
+   continue across detector boxes (a line starts a paragraph when it is
+   indented by more than a word space or when its first word would have
+   fitted on the previous line), justified greedy line breaking; blocks
+   for pictures/formulas/tables. The paper is turned white (tile medians
+   of paper pixels, two pitches wide; pictures by the global paper level),
+   so formula blocks have no grey background.
+
+6. Straightening measures skew and curvature on text only: `BookSession`
+   passes the layout model's text boxes to `straighten_page(text_boxes=…)`
+   (as doctr's `estimate_orientation` uses only detected text), so photos
+   and drawings no longer tilt a straight page. Dewarp applies only the
+   model the data supports: flat / tilt / curved, chosen by BIC over the
+   fitted lines, so flat scans are not wobbled.
+7. Lines stay inside their column (median of the outer halves of line
+   starts and ends; glyphs beyond it by more than the word-gap fence are
+   picture fragments or scan borders), and letter-spaced words
+   ("в е р ш и н а х") are joined: runs of word gaps that are low
+   outliers (Tukey) relative to their line's median space.
+8. DjVu pages without an image layer (blank pages in a scan) render as
+   white pages, as `ddjvu` does.
+
+Verified on `archimedes.djvu` (all 337 pages), `dvurog.djvu`,
+`dvurog1.djvu` (two scans of a Russian math book with illustrations,
+up to 600 dpi) and `Journey.djvu` (English, figures and formulas): no
+errors, every word placed exactly once, 0.4–2 s per page depending on
+resolution.
+
+Known limits: hyphenated words stay split ("кла- няясь"); verse is
+detected as a `formula` block and copied as an image; the straightening
+module (`STRAIGHTEN.md`) still uses its specified constants.
+
 ## Running
 
 ```sh

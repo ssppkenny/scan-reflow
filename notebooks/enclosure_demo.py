@@ -309,5 +309,142 @@ def _(djvu_demo, mo, plt):
     _plot
 
 
+@app.cell
+def _(mo):
+    import sys as _sys
+    from pathlib import Path as _Path
+
+    import numpy as _np
+
+    # Same path setup as the DjVu segmentation cell above.
+    _here = _Path(globals().get("__file__", "notebooks/enclosure_demo.py")).resolve()
+    _root = _here.parent.parent
+    if str(_root) not in _sys.path:
+        _sys.path.insert(0, str(_root))
+
+    from page_segmentation.djvu import render_page_grayscale as _render_page_grayscale
+    from page_segmentation.straighten import (
+        _fit_accepted_lines,
+        _reject_outlier_lines,
+        line_curvature as _line_curvature,
+        straighten_page as _straighten_page,
+    )
+
+    # Pages 327 and 328, numbered from 1 -> zero-based indices 326, 327.
+    _djvu_path = next(
+        (_cand for _cand in (
+            _Path.cwd() / "archimedes.djvu",
+            _here.parent / "archimedes.djvu",
+            _here.parent.parent / "archimedes.djvu",
+        ) if _cand.exists()),
+        None,
+    )
+    try:
+        if _djvu_path is None:
+            raise FileNotFoundError("archimedes.djvu not found")
+        straighten_demo = {}
+        _rows = []
+        for _page_no, _index in ((327, 326), (328, 327)):
+            _gray = _render_page_grayscale(str(_djvu_path), _index)
+            _result = _straighten_page(_gray)
+            _fits, _xc, _span, _mh = _fit_accepted_lines(_gray)
+            _before = _line_curvature(_gray)
+            _after = _line_curvature(_result.image)
+            straighten_demo[_page_no] = {
+                "original": _gray,
+                "straightened": _result.image,
+                "result": _result,
+                "fits": _reject_outlier_lines(_fits),
+                "xc": _xc,
+                "span": _span,
+                "curvature_before": float(_np.median(_before)) if _before else float("nan"),
+                "curvature_after": float(_np.median(_after)) if _after else float("nan"),
+            }
+            _rows.append(
+                f"| {_page_no} | {_gray.shape[1]} × {_gray.shape[0]} | "
+                f"{_result.quarter_turns} | {_result.skew_deg:+.2f}° | "
+                f"{_result.dewarped} ({_result.lines_used} lines) | "
+                f"{straighten_demo[_page_no]['curvature_before']:.2f} px → "
+                f"{straighten_demo[_page_no]['curvature_after']:.2f} px |"
+            )
+    except (ImportError, FileNotFoundError) as _exc:
+        # Binding not built (`pixi run djvu-build`) or file absent: skip
+        # gracefully instead of crashing the notebook.
+        straighten_demo = None
+        _summary = (
+            f"## Page straightening\n\n"
+            f"Skipped: {_exc}. Build the binding with "
+            f"`pixi run djvu-build` and put `archimedes.djvu` in the "
+            f"project root."
+        )
+    else:
+        _summary = (
+            f"## Page straightening — pages 327 and 328\n\n"
+            f"`straighten_page` (see `STRAIGHTEN.md`) detects quarter "
+            f"turns, deskews with the projection-profile method, then "
+            f"dewarps by remapping along quadratic fits of the text "
+            f"lines. Median `line_curvature` is the peak-to-peak height "
+            f"of the fitted text lines, in pixels.\n\n"
+            f"| page | size | turns | skew | dewarped | median curvature |\n"
+            f"|---|---|---|---|---|---|\n" + "\n".join(_rows)
+        )
+    mo.md(_summary)
+    return (straighten_demo,)
+
+
+@app.cell
+def _(mo, plt, straighten_demo):
+    from base64 import b64encode as _b64encode
+    from io import BytesIO as _BytesIO
+
+    import numpy as _numpy
+
+    if straighten_demo is None:
+        _plot = None
+    else:
+        _fig, _axes = plt.subplots(2, 2, figsize=(12, 10), dpi=120)
+        for _row, _page_no in enumerate((327, 328)):
+            _demo = straighten_demo[_page_no]
+            _gray = _demo["original"]
+            _ax = _axes[_row, 0]
+            _ax.imshow(_gray, cmap="gray")
+            # Sampled line points (median ink y per window, section 3a)
+            # and the quadratic fitted to each long line (3b/3c).
+            for _y0, _a, _b, _xs, _ys, _u in _demo["fits"]:
+                _ax.scatter(_xs, _ys, s=4, c="red", marker="x")
+                _uu = _numpy.linspace(-1, 1, 200)
+                _ax.plot(
+                    _demo["xc"] + _demo["span"] * _uu,
+                    _a * _uu**2 + _b * _uu + _y0,
+                    color="cyan", lw=1,
+                )
+            _ax.set_title(f"page {_page_no}: original", fontsize=15)
+            _ax.set_xlim(0, _gray.shape[1])
+            _ax.set_ylim(_gray.shape[0], 0)
+            _ax.set_aspect("equal")
+            _flat = _demo["straightened"]
+            _ax = _axes[_row, 1]
+            _ax.imshow(_flat, cmap="gray")
+            _ax.set_title(
+                f"page {_page_no}: straightened "
+                f"({straighten_demo[_page_no]['curvature_before']:.1f} → "
+                f"{straighten_demo[_page_no]['curvature_after']:.2f} px)",
+                fontsize=15,
+            )
+            _ax.set_xlim(0, _flat.shape[1])
+            _ax.set_ylim(_flat.shape[0], 0)
+            _ax.set_aspect("equal")
+        _buf = _BytesIO()
+        _fig.savefig(_buf, format="png", dpi=120, bbox_inches="tight")
+        plt.close(_fig)
+        _uri = _b64encode(_buf.getvalue()).decode("ascii")
+        _plot = mo.Html(
+            f'<img src="data:image/png;base64,{_uri}" '
+            'style="width:1100px; max-width:100%; height:auto;" '
+            'alt="pages 327 and 328 before and after straightening">'
+        )
+    _plot
+
+
 if __name__ == "__main__":
     app.run()

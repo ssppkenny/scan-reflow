@@ -55,3 +55,47 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   buffer=None)` returns `width*height` bytes. Tests stub `djvu.decode`
   plus real-file tests that skip if the file/binding is absent:
   `tests_py/test_djvu_segmentation.py`.
+- Page straightening: `page_segmentation/straighten.py` implements
+  `STRAIGHTEN.md` (read it first; use its constants, numpy + OpenCV
+  only): quarter turns (`detect_quarter_turns`), projection-profile
+  deskew (`estimate_skew`/`rotate_image`), quadratic text-line fits +
+  remap dewarp (`fit_text_lines`/`dewarp`/`line_curvature`), and
+  `straighten_page` -> frozen `StraightenResult`; `segment_page(...,
+  straighten=True)` runs it first. Verified 2026-12-20 on
+  `archimedes.djvu`: page 23 median curvature 8.8 -> 0.6 px, pages
+  327/328 10.6 -> 0.54 / 6.0 -> 0.70 px. Tests:
+  `tests_py/test_straighten.py`, `tests_py/test_straighten_real.py`.
+  Notebook demo: pages 327/328 before/after in
+  `notebooks/enclosure_demo.py` (last two cells).
+- Reflow prototype app (2026-12-20): `pixi run app [book.djvu]`
+  (`app/main.py`, Flet 1.1.4 from conda-forge + `flet-desktop` 1.1.4 from
+  PyPI; the desktop client is downloaded to `~/.flet` on first run).
+  Flet 1.x API: `ft.run(main)`, `FilePicker` goes in `page.services` and
+  `await picker.pick_files(...)` returns files with `.path`,
+  `ft.Image(src=bytes)`, `page.run_thread(fn)`. Logic is UI-free in
+  `page_segmentation/book.py` (`BookSession`); pipeline modules
+  `layout.py` (ONNX detector + fallback), `textlayout.py`
+  (`analyze_page` -> `PageLayout`, label map), `reflow.py`
+  (`reflow`, `render`). `DjvuDocument` in `djvu.py` keeps a document open.
+  Layout model: `models/pp_doclayout_s/pp_doclayout_s.onnx` (community
+  paddle2onnx export `stefanj0/PP-DocLayout-S-ONNX`, Apache-2.0, sha256
+  33688dbe...; inputs `image` [1,3,480,480] plain resize + ImageNet norm,
+  `scale_factor` [480/H, 480/W]; output rows [cls, score, x0, y0, x1, y1]
+  in page pixels, NMS inside). Not in git; `pixi run get-model`.
+  onnxruntime 1.32.0 is a conda-forge dep. Tests:
+  `tests_py/test_reflow_pipeline.py`.
+- Segmentation thresholds (2026-12-20): user requirement "no hardcoded
+  constants, robust for mathematical books". Thresholds come from
+  `page_segmentation/metrics.py` (`PageMetrics`: char range, Otsu
+  letter/word split on log gaps, Tukey word-gap fence, autocorrelation
+  pitch); only definitional numbers remain (half overlap = same row,
+  majority, Tukey 1.5 IQR) plus model/presentation parameters (detector
+  score threshold, reflow margin/max_stretch/block_gap). Orientation:
+  `page_segmentation/orientation.py`, decided per document in
+  `BookSession`. Regression check: run every archimedes page through
+  `BookSession.segment` + `reflow` and compare placed words with the
+  layout's words (was clean on all 337 pages). Papers used:
+  `~/Downloads/books/segmentation/*.pdf`, `document_layout/` (34 PDFs incl.
+  two subfolders; math lines: Lin et al. ICDAR 2013, Aly/Uchida/Suzuki
+  2008).
+

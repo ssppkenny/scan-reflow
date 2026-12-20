@@ -10,6 +10,10 @@ test = "cargo test"
 enclosure = "cargo run --quiet"
 test-py = "maturin develop --manifest-path crates/enclosure-py/Cargo.toml && pytest tests_py -q"
 scaling = "cargo run --release --example scaling"
+# DjVu reflow prototype (Flet desktop app); optional argument: a .djvu path
+app = "python app/main.py"
+# Layout model for the app (PP-DocLayout-S ONNX, Apache-2.0), checksum-verified
+get-model = "mkdir -p models/pp_doclayout_s && curl -fsSL -o models/pp_doclayout_s/pp_doclayout_s.onnx https://huggingface.co/stefanj0/PP-DocLayout-S-ONNX/resolve/main/pp_doclayout_s.onnx && echo '33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8  models/pp_doclayout_s/pp_doclayout_s.onnx' | shasum -a 256 -c"
 # Build the djvulibre-python Cython binding against the conda djvulibre
 # 3.5.28 (headers/pkg-config live in the env's lib/pkgconfig, which pixi
 # does not put on PKG_CONFIG_PATH). Needs network access to PyPI, so run
@@ -27,3 +31,8 @@ opencv = ">=5.1.0,<6"
 djvulibre = ">=3.5.28,<4"
 cython = ">=3.3.2,<4"
 setuptools = ">=84.2.1,<85"
+onnxruntime = ">=1.32.0,<2"
+flet = ">=1.1.4,<2"
+
+[pypi-dependencies]
+flet-desktop = "==1.1.4"

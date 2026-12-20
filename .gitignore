@@ -15,3 +15,6 @@ __pycache__/
 
 # Local DjVu test files (large, user-supplied)
 *.djvu
+
+# Downloaded layout model weights (pixi run get-model)
+models/**/*.onnx

@@ -20,6 +20,7 @@ import numpy as np
 from page_segmentation import segment_page
 
 __all__ = [
+    "DjvuDocument",
     "render_page_grayscale",
     "segment_djvu_page",
     "segment_djvu",
@@ -37,23 +38,7 @@ def _import_decode():
     return djvu.decode
 
 
-def render_page_grayscale(path: str | os.PathLike, page_index: int = 0) -> np.ndarray:
-    """Decode page ``page_index`` (zero-based) of a DjVu file to grayscale.
-
-    Returns a ``uint8`` numpy array of shape ``(height, width)`` with
-    rows stored top-to-bottom, matching the convention of
-    :func:`page_segmentation.segment_page`.
-    """
-    decode = _import_decode()
-    context = decode.Context()
-    document = context.new_document(decode.FileURI(str(path)))
-    document.decoding_job.wait()
-    if not 0 <= page_index < len(document.pages):
-        raise IndexError(
-            f"page index {page_index} out of range: "
-            f"document has {len(document.pages)} page(s)"
-        )
-    page_job = document.pages[page_index].decode(wait=True)
+def _render_job_grayscale(decode, page_job) -> np.ndarray:
     width, height = page_job.width, page_job.height
     fmt = decode.PixelFormatGrey(bpp=8)
     fmt.rows_top_to_bottom = True
@@ -68,6 +53,49 @@ def render_page_grayscale(path: str | os.PathLike, page_index: int = 0) -> np.nd
             f"got {len(data)}"
         )
     return np.frombuffer(data, dtype=np.uint8).reshape(height, width).copy()
+
+
+class DjvuDocument:
+    """A DjVu file opened once, for browsing many pages.
+
+    ``len(doc)`` is the page count; ``doc.render(i)`` decodes page ``i``
+    (zero-based) to a grayscale ``uint8`` array, rows top to bottom.
+    """
+
+    def __init__(self, path: str | os.PathLike):
+        self._decode = _import_decode()
+        self.path = str(path)
+        self._context = self._decode.Context()
+        self._document = self._context.new_document(self._decode.FileURI(self.path))
+        self._document.decoding_job.wait()
+
+    def __len__(self) -> int:
+        return len(self._document.pages)
+
+    def render(self, page_index: int) -> np.ndarray:
+        if not 0 <= page_index < len(self):
+            raise IndexError(
+                f"page index {page_index} out of range: "
+                f"document has {len(self)} page(s)"
+            )
+        page_job = self._document.pages[page_index].decode(wait=True)
+        try:
+            return _render_job_grayscale(self._decode, page_job)
+        except self._decode.NotAvailable:
+            # A page with only an INFO chunk (no image layer: a blank page
+            # in the scan) cannot be rendered by the binding; DjVuLibre's
+            # own ddjvu draws it as white paper, and so do we.
+            return np.full((page_job.height, page_job.width), 255, dtype=np.uint8)
+
+
+def render_page_grayscale(path: str | os.PathLike, page_index: int = 0) -> np.ndarray:
+    """Decode page ``page_index`` (zero-based) of a DjVu file to grayscale.
+
+    Returns a ``uint8`` numpy array of shape ``(height, width)`` with
+    rows stored top-to-bottom, matching the convention of
+    :func:`page_segmentation.segment_page`.
+    """
+    return DjvuDocument(path).render(page_index)
 
 
 def segment_djvu_page(
