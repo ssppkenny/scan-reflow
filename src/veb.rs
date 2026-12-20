@@ -4,11 +4,13 @@
 //! clusters of size `sqrt(u)`, with a summary tree over the clusters.
 //! The minimum is kept only in `min` (not in any cluster); every other
 //! element, including the maximum, is also stored in its cluster.
-//! Insert, delete, predecessor and successor take `O(log log u)` time;
-//! space is `O(u)` in the worst case (clusters are allocated lazily).
+//! Insert, delete, predecessor and successor take `O(log log u)` time
+//! (recursion depth `log log u`, `O(1)` work per level); space is
+//! `O(m log log u)` for a set of `m` elements, with clusters allocated
+//! lazily on first use so construction is `O(1)`.
 //!
-//! The universe size is rounded up to the next power of two (at least 2),
-//! as required by the recursive decomposition.
+//! The universe size is rounded up to the next power of four (at least
+//! 2), so that `universe == sqrt * sqrt` exactly.
 
 #[derive(Debug)]
 pub struct VEB {
@@ -17,6 +19,9 @@ pub struct VEB {
     min: Option<usize>,
     max: Option<usize>,
     summary: Option<Box<VEB>>,
+    // Only clusters that actually hold elements; grown on demand so
+    // `VEB::new` is O(1) regardless of the universe size. Index `i`
+    // (when `i < clusters.len()`) is cluster `i`, or `None` if empty.
     clusters: Vec<Option<Box<VEB>>>,
 }
 
@@ -37,7 +42,7 @@ impl VEB {
             min: None,
             max: None,
             summary: None,
-            clusters: std::iter::repeat_with(|| None).take(sqrt).collect(),
+            clusters: Vec::new(),
         }
     }
 
@@ -53,17 +58,8 @@ impl VEB {
         self.max
     }
 
-    pub fn contains(&self, x: usize) -> bool {
-        if self.min == Some(x) || self.max == Some(x) {
-            return true;
-        }
-        if self.universe == 2 {
-            return false;
-        }
-        match &self.clusters[x / self.sqrt] {
-            Some(cluster) => cluster.contains(x % self.sqrt),
-            None => false,
-        }
+    fn cluster(&self, idx: usize) -> Option<&VEB> {
+        self.clusters.get(idx)?.as_deref()
     }
 
     fn ensure_summary(&mut self) -> &mut VEB {
@@ -73,10 +69,40 @@ impl VEB {
         self.summary.as_mut().unwrap()
     }
 
+    fn ensure_cluster(&mut self, idx: usize) -> &mut VEB {
+        if !matches!(self.clusters.get(idx), Some(Some(_))) {
+            if idx >= self.clusters.len() {
+                self.clusters.resize_with(idx + 1, || None);
+            }
+            if self.clusters[idx].is_none() {
+                // Register the cluster in the summary before recursing
+                // (summary insert may itself allocate clusters).
+                self.ensure_summary().insert(idx);
+                self.clusters[idx] = Some(Box::new(VEB::new(self.sqrt)));
+            }
+        }
+        self.clusters[idx].as_mut().unwrap()
+    }
+
+    pub fn contains(&self, x: usize) -> bool {
+        if self.min == Some(x) || self.max == Some(x) {
+            return true;
+        }
+        if self.universe == 2 {
+            return false;
+        }
+        match self.cluster(x / self.sqrt) {
+            Some(cluster) => cluster.contains(x % self.sqrt),
+            None => false,
+        }
+    }
+
     pub fn insert(&mut self, mut x: usize) {
-        let universe = self.universe;
-        assert!(x < universe, "x={x} outside universe {universe}");
-        if self.contains(x) {
+        assert!(x < self.universe, "x={x} outside universe {}", self.universe);
+        // O(1) duplicate check at this level; a duplicate that is
+        // neither min nor max here is caught by the recursive call
+        // into its cluster (where it is a min/max or goes deeper).
+        if self.min == Some(x) || self.max == Some(x) {
             return;
         }
         if self.is_empty() {
@@ -99,17 +125,12 @@ impl VEB {
         }
         let idx = x / self.sqrt;
         let off = x % self.sqrt;
-        if self.clusters[idx].is_none() {
-            self.ensure_summary().insert(idx);
-            self.clusters[idx] = Some(Box::new(VEB::new(self.sqrt)));
-        }
-        self.clusters[idx].as_mut().unwrap().insert(off);
+        self.ensure_cluster(idx).insert(off);
     }
 
     pub fn delete(&mut self, x: usize) {
-        let universe = self.universe;
-        assert!(x < universe, "x={x} outside universe {universe}");
-        if !self.contains(x) {
+        assert!(x < self.universe, "x={x} outside universe {}", self.universe);
+        if self.is_empty() {
             return;
         }
         if self.min == Some(x) && self.max == Some(x) {
@@ -118,6 +139,8 @@ impl VEB {
             return;
         }
         if self.universe == 2 {
+            // Universe {0, 1}: deleting one element leaves the other
+            // (deleting an absent element leaves the set unchanged).
             let other = 1 - x;
             self.min = Some(other);
             self.max = Some(other);
@@ -126,33 +149,40 @@ impl VEB {
         if x == self.min.unwrap() {
             // Promote the next smallest element (stored in a cluster).
             let idx = self.summary.as_ref().unwrap().min.unwrap();
-            let next = idx * self.sqrt + self.clusters[idx].as_ref().unwrap().min.unwrap();
+            let next = idx * self.sqrt + self.cluster(idx).unwrap().min.unwrap();
             self.min = Some(next);
             // Delete the promoted `next` from its cluster; `x` (the old
             // minimum) is not in any cluster, so this restores the
             // invariant that only the minimum lives outside the clusters.
-            let target = next;
-            self.delete_from_cluster(target);
-            if target == self.max.unwrap() {
-                self.max = self.summary.as_ref().and_then(|s| {
-                    s.max.map(|idx| idx * self.sqrt + self.clusters[idx].as_ref().unwrap().max.unwrap())
-                }).or(self.min);
+            self.delete_from_cluster(next);
+            if next == self.max.unwrap() {
+                self.max = self.max_after_delete();
             }
+            return;
+        }
+        // Absent elements (other than min/max handled above) have no
+        // cluster; deleting them is a no-op.
+        if self.cluster(x / self.sqrt).is_none() {
             return;
         }
         self.delete_from_cluster(x);
         if x == self.max.unwrap() {
-            self.max = self.summary.as_ref().and_then(|s| {
-                s.max.map(|idx| idx * self.sqrt + self.clusters[idx].as_ref().unwrap().max.unwrap())
-            }).or(self.min);
+            self.max = self.max_after_delete();
         }
+    }
+
+    /// Maximum after deleting the current maximum, or the minimum.
+    fn max_after_delete(&self) -> Option<usize> {
+        self.summary.as_ref().and_then(|s| {
+            s.max.map(|idx| idx * self.sqrt + self.cluster(idx).unwrap().max.unwrap())
+        }).or(self.min)
     }
 
     fn delete_from_cluster(&mut self, x: usize) {
         let idx = x / self.sqrt;
         let off = x % self.sqrt;
         let empty = {
-            let cluster = self.clusters[idx].as_mut().unwrap();
+            let cluster = self.cluster_mut(idx).unwrap();
             cluster.delete(off);
             cluster.is_empty()
         };
@@ -160,6 +190,10 @@ impl VEB {
             self.clusters[idx] = None;
             self.ensure_summary().delete(idx);
         }
+    }
+
+    fn cluster_mut(&mut self, idx: usize) -> Option<&mut VEB> {
+        self.clusters.get_mut(idx)?.as_deref_mut()
     }
 
     pub fn predecessor(&self, x: usize) -> Option<usize> {
@@ -177,14 +211,14 @@ impl VEB {
         }
         let idx = x / self.sqrt;
         let off = x % self.sqrt;
-        if let Some(cluster) = &self.clusters[idx] {
+        if let Some(cluster) = self.cluster(idx) {
             if let Some(p) = cluster.predecessor(off) {
                 return Some(idx * self.sqrt + p);
             }
         }
         if let Some(summary) = &self.summary {
             if let Some(pi) = summary.predecessor(idx) {
-                return Some(pi * self.sqrt + self.clusters[pi].as_ref().unwrap().max.unwrap());
+                return Some(pi * self.sqrt + self.cluster(pi).unwrap().max.unwrap());
             }
         }
         Some(min)
@@ -205,14 +239,14 @@ impl VEB {
         }
         let idx = x / self.sqrt;
         let off = x % self.sqrt;
-        if let Some(cluster) = &self.clusters[idx] {
+        if let Some(cluster) = self.cluster(idx) {
             if let Some(s) = cluster.successor(off) {
                 return Some(idx * self.sqrt + s);
             }
         }
         if let Some(summary) = &self.summary {
             if let Some(si) = summary.successor(idx) {
-                return Some(si * self.sqrt + self.clusters[si].as_ref().unwrap().min.unwrap());
+                return Some(si * self.sqrt + self.cluster(si).unwrap().min.unwrap());
             }
         }
         Some(max)

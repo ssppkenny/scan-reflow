@@ -77,21 +77,81 @@ pixi run marimo check notebooks/enclosure_demo.py # validate the notebook
 
 ## Complexity and deviations
 
-The theoretical bound is the paper's: 4D dominance reporting in
-`O((n + k) log² n)` time with `O(n)` space, where `k` is the number of
-reported pairs (Sec. 4). This implementation follows the paper's algorithm
-faithfully, with these practical deviations:
+The paper's main result (Theorem, Sec. 4) is: 4D dominance reporting in
+`O(n log n log log n + k log log n)` time and `O(n)` space, where `k` is
+the number of reported pairs — **not** `O((n + k) log² n)` (an earlier
+version of this README stated the latter; it was wrong).
 
-- The vEB universe is rounded up to a power of four (except the leaf
-  universe 2) so that `universe == sqrt²` exactly; the paper assumes such a
-  universe without comment.
-- Input points are assumed distinct after normalization (guaranteed by the
-  rank normalization for distinct coordinates; identical rectangles are
-  handled by the stable tie-breaking described above).
-- The split in `fourd::recurse` uses `select_nth_unstable` on the fourth
-  coordinate instead of a pre-sorted array, and the merge uses `HashMap`s to
-  lift 3D results back to 4D points. These do not affect correctness or the
-  asymptotic bound.
+### Proof sketch (reduction to the paper's lemmas, plus an audit)
+
+This is a proof by reduction, not a machine-checked one: each routine
+implements exactly the paper's procedure, so the paper's charging
+arguments apply, provided the implementation adds no extra asymptotic
+work. The audit that establishes this:
+
+- **vEB** (`veb.rs`): recursion depth is `log log u` with `O(1)` work per
+  level — insert/delete no longer do a full `contains` walk per level
+  (that was `O((log log u)²)`), and clusters are allocated lazily, so
+  `VEB::new` is `O(1)` (an eagerly allocated root `Vec` of `sqrt(u)`
+  pointers per merge would have cost `O(n · sqrt(n))` overall).
+  Insert/delete/predecessor/successor are `O(log log u)`.
+- **`Clean` / `Sweep`** (`clean.rs`, `sweep.rs`): the contour's `y_of_x`
+  and the sweep's `C_b` lists are `HashMap`s, not `Vec`s of size `u` —
+  an `O(u)` allocation per merge call would have made the recursion
+  `O(n · u) = O(n²)`. `F`-mapping reuses the input's decreasing-`z`
+  order by reversing (`O(m)`), not re-sorting (`O(m log m)`).
+  All other steps are the paper's sweeps, so Lemmas 3.1/3.2 and the
+  `Sweep` lemma give `O((n + k') log log u)` for `3Ddom`
+  (Theorem 3.3), via the paper's `n_i ≤ 2k_i` charging.
+- **4D recursion** (`fourd.rs`): split by median fourth coordinate
+  (`select_nth_unstable`, `O(m)`), recurse, merge with `3Ddom`.
+  `T(n) = O(n log log n) + 2T(n/2)` solves to
+  `O(n log n log log n)`, plus `O(log log n)` per reported pair, as in
+  Sec. 4. The `HashMap`s that lift 3D results to 4D points cost
+  expected `O(1)` per pair; subproblem clones cost `O(n log n)` total,
+  absorbed by the main term.
+- **Normalization** (`rect.rs`): four sorts, `O(n log n)`, absorbed.
+
+### Measured constants
+
+`examples/scaling.rs` times `dominance_pairs` in release mode on two
+families and reports `time / (n log₂n log₂log₂n + k log₂log₂n)` — the
+ratio that should stabilise if the bound holds with constant `C`.
+Measured on an Apple M5 Pro, rustc 1.99.0, `pixi run cargo run --release
+--example scaling`:
+
+- Antichain (`k = 0`): ratio falls from `4.3e-8` s at `n = 400` to
+  `2.5e-8` s at `n = 12 800`; doubling slope ≈ 1.05–1.12 (the
+  `n log n log log n` prediction is a local slope slightly above 1,
+  not 2 — no hidden quadratic term).
+- Random permutations (`k ≈ n²/32`): ratio ≈ `3.0–3.7e-8` s for
+  `n = 400…3200`, stable as `k` grows.
+
+So `C ≈ 2.5–3.0 × 10⁻⁸` seconds per unit of the bound on that machine
+in release mode (about `3×10⁻⁸` for the output-sensitive `k` term).
+These constants are empirical and machine-dependent; the asymptotic
+claim is the proof sketch above.
+
+### Deviations from the paper's bound
+
+- **Sorted output.** `find_enclosures` returns pairs *sorted*, which
+  costs `Θ(k log k)` (comparison sorting lower bound). Its bound is
+  therefore `O(n log n log log n + k log k)`; the unsorted core
+  `fourd::dominance_pairs` achieves the paper's bound.
+- **Expected, not worst-case.** All `HashMap` costs are expected
+  `O(1)` (Rust's randomly-keyed hash). An adversarial hash-collision
+  attack breaks the bound in the worst case; the paper's bound is
+  recovered in expectation.
+- **Space.** Peak space is `O(n log log n + k)` (lazy vEB nodes per
+  merge, recursion clones, output), not the paper's `O(n)`, which
+  assumed one eagerly built, shared empty vEB tree.
+- **Universe rounding.** The vEB universe is rounded up to a power
+  of four (except leaf 2) so `universe == sqrt²` exactly; the paper
+  assumes such a universe without comment.
+- **Distinctness.** Input points are distinct after normalization
+  (guaranteed by rank normalization for distinct coordinates;
+  identical rectangles are handled by the stable tie-breaking
+  described above).
 
 Correctness is verified by randomized differential tests against brute
 force at every level (vEB vs. `BTreeSet`; `Clean`, `Sweep`, `3Ddom`,

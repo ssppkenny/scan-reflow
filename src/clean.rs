@@ -10,6 +10,7 @@
 //! input order of the kept points, hence is also decreasing in `z`.
 
 use crate::veb::VEB;
+use std::collections::HashMap;
 
 /// A point `(x, y, z)` in `U^3`.
 pub type Point3 = [usize; 3];
@@ -30,7 +31,7 @@ pub fn f_map(p: Point3, u: usize) -> Point3 {
 /// smallest `x' >= x` has the largest `y` among those with `x' >= x`
 /// (the contour is a staircase), so one successor lookup suffices.
 /// `y_of_x` maps a contour point's `x` to its `y`.
-pub(crate) fn inside_contour(tree: &VEB, y_of_x: &[Option<usize>], x: usize, y: usize) -> bool {
+pub(crate) fn inside_contour(tree: &VEB, y_of_x: &HashMap<usize, usize>, x: usize, y: usize) -> bool {
     // Smallest contour `x' >= x`: the minimum when `x == 0`, else
     // `successor(x - 1)`.
     let cand = if x == 0 {
@@ -39,7 +40,7 @@ pub(crate) fn inside_contour(tree: &VEB, y_of_x: &[Option<usize>], x: usize, y: 
         tree.successor(x - 1)
     };
     match cand {
-        Some(cx) => y_of_x[cx] >= Some(y),
+        Some(cx) => y_of_x.get(&cx).is_some_and(|&yy| yy >= y),
         None => false,
     }
 }
@@ -47,7 +48,10 @@ pub(crate) fn inside_contour(tree: &VEB, y_of_x: &[Option<usize>], x: usize, y: 
 /// Clean the red set `red` w.r.t. the blue set `blue` (Lemma 3.1).
 pub fn clean_red(red: &[Point3], blue: &[Point3], u: usize) -> Vec<Point3> {
     let mut tree = VEB::new(u);
-    let mut y_of_x: Vec<Option<usize>> = vec![None; u];
+    // HashMap, not a Vec of size `u`: a merge subproblem may touch
+    // only a few `x` values, and an O(u) allocation per call would
+    // make the recursion O(n*u).
+    let mut y_of_x: HashMap<usize, usize> = HashMap::new();
     let mut kept: Vec<Point3> = Vec::new();
     let (mut i, mut j) = (0, 0); // indices into red, blue
     while i < red.len() || j < blue.len() {
@@ -74,16 +78,16 @@ pub fn clean_red(red: &[Point3], blue: &[Point3], u: usize) -> Vec<Point3> {
                 tree.predecessor(b[0])
             };
             while let Some(px) = p {
-                if y_of_x[px] <= Some(b[1]) {
+                if y_of_x.get(&px).is_some_and(|&yy| yy <= b[1]) {
                     tree.delete(px);
-                    y_of_x[px] = None;
+                    y_of_x.remove(&px);
                     p = if px == 0 { None } else { tree.predecessor(px) };
                 } else {
                     break;
                 }
             }
             tree.insert(b[0]);
-            y_of_x[b[0]] = Some(b[1]);
+            y_of_x.insert(b[0], b[1]);
         } else {
             let r = red[i];
             i += 1;
@@ -98,9 +102,10 @@ pub fn clean_red(red: &[Point3], blue: &[Point3], u: usize) -> Vec<Point3> {
 /// `F`-map a set and sort by decreasing mapped `z` (needed whenever a
 /// set is fed to a sweep after applying `F`, which reverses `z`).
 pub(crate) fn map_f_sorted_desc(set: &[Point3], u: usize) -> Vec<Point3> {
-    let mut v: Vec<Point3> = set.iter().map(|&p| f_map(p, u)).collect();
-    v.sort_by(|a, b| b[2].cmp(&a[2]));
-    v
+    // Precondition: `set` is sorted by decreasing z. `F` reverses the
+    // z order, so the mapped set is increasing in z; reversing it
+    // gives decreasing z in O(m) instead of O(m log m).
+    set.iter().rev().map(|&p| f_map(p, u)).collect()
 }
 
 /// Clean both sides (Lemma 3.2): returns `(R1, B1)`, both sorted by

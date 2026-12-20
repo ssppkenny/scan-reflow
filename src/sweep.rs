@@ -45,7 +45,9 @@ pub fn sweep(red: &[Point3], blue: &[Point3], u: usize) -> Vec<(Point3, Point3)>
 pub(crate) fn sweep_core(red: &[Point3], blue: &[Point3], u: usize) -> (Vec<(Point3, Point3)>, Vec<Point3>) {
     // ---- Step 1: downward sweep of the blue points only. ----
     let mut tree = VEB::new(u);
-    let mut y_of_x: Vec<Option<usize>> = vec![None; u];
+    // HashMap, not a Vec of size `u` (see `clean_red`): O(u) per
+    // merge call would make the recursion O(n*u).
+    let mut y_of_x: HashMap<usize, usize> = HashMap::new();
     let mut maxima: Vec<Point3> = Vec::new(); // `L`, decreasing z
     let mut updates: Vec<Update> = Vec::new();
     for &b in blue {
@@ -61,20 +63,20 @@ pub(crate) fn sweep_core(red: &[Point3], blue: &[Point3], u: usize) -> (Vec<(Poi
             tree.predecessor(b[0])
         };
         while let Some(px) = p {
-            if y_of_x[px] <= Some(b[1]) {
+            if y_of_x.get(&px).is_some_and(|&yy| yy <= b[1]) {
                 // Record the point being deleted (only its `x`/`y`
                 // matter for the contour; keep the full point for clarity).
-                let y = y_of_x[px].unwrap();
+                let y = y_of_x[&px];
                 deleted.push([px, y, 0]);
                 tree.delete(px);
-                y_of_x[px] = None;
+                y_of_x.remove(&px);
                 p = if px == 0 { None } else { tree.predecessor(px) };
             } else {
                 break;
             }
         }
         tree.insert(b[0]);
-        y_of_x[b[0]] = Some(b[1]);
+        y_of_x.insert(b[0], b[1]);
         updates.push(Update { point: b, deleted });
         maxima.push(b);
     }
@@ -86,10 +88,10 @@ pub(crate) fn sweep_core(red: &[Point3], blue: &[Point3], u: usize) -> (Vec<(Poi
 
     // ---- Step 2: upward sweep of `R1 ∪ B1'`. ----
     // `c_lists[x]` is `C_b` for the contour blue point with this `x`.
-    let mut c_lists: Vec<Option<Vec<Point3>>> = vec![None; u];
+    let mut c_lists: HashMap<usize, Vec<Point3>> = HashMap::new();
     let mut cx = tree.min();
     while let Some(x) = cx {
-        c_lists[x] = Some(Vec::new());
+        c_lists.insert(x, Vec::new());
         cx = tree.successor(x);
     }
 
@@ -119,10 +121,10 @@ pub(crate) fn sweep_core(red: &[Point3], blue: &[Point3], u: usize) -> (Vec<(Poi
                     tree.successor(r[0] - 1)
                 };
                 while let Some(qx) = q {
-                    if y_of_x[qx] < Some(r[1]) {
+                    if y_of_x.get(&qx).is_none_or(|&yy| yy < r[1]) {
                         break; // projection does not dominate `r`
                     }
-                    c_lists[qx].as_mut().unwrap().push(r);
+                    c_lists.get_mut(&qx).unwrap().push(r);
                     q = tree.successor(qx);
                 }
             }
@@ -134,18 +136,18 @@ pub(crate) fn sweep_core(red: &[Point3], blue: &[Point3], u: usize) -> (Vec<(Poi
             let upd = &updates[update_by_x[&b[0]]];
             let deleted = upd.deleted.clone();
             tree.delete(b[0]);
-            y_of_x[b[0]] = None;
+            y_of_x.remove(&b[0]);
             let mut new_xs: HashSet<usize> = HashSet::new();
             for &d in &deleted {
                 tree.insert(d[0]);
-                y_of_x[d[0]] = Some(d[1]);
+                y_of_x.insert(d[0], d[1]);
                 // 2.3: create the fresh candidate list `C_q` for each
                 // newly restored contour point.
-                c_lists[d[0]] = Some(Vec::new());
+                c_lists.insert(d[0], Vec::new());
                 new_xs.insert(d[0]);
             }
             // 2.2 Report all pairs with `b`.
-            let candidates = c_lists[b[0]].take().unwrap_or_default();
+            let candidates = c_lists.remove(&b[0]).unwrap_or_default();
             for r in &candidates {
                 pairs.push((*r, b));
             }
@@ -161,11 +163,11 @@ pub(crate) fn sweep_core(red: &[Point3], blue: &[Point3], u: usize) -> (Vec<(Poi
                     .min();
                 if let Some(mut qx) = first_new {
                     loop {
-                        if y_of_x[qx] < Some(r[1]) {
+                        if y_of_x.get(&qx).is_none_or(|&yy| yy < r[1]) {
                             break; // projection does not dominate `r`
                         }
                         if new_xs.contains(&qx) {
-                            c_lists[qx].as_mut().unwrap().push(r);
+                            c_lists.get_mut(&qx).unwrap().push(r);
                         }
                         match tree.successor(qx) {
                             Some(next) => qx = next,

@@ -9,6 +9,7 @@ version = "0.1.0"
 test = "cargo test"
 enclosure = "cargo run --quiet"
 test-py = "maturin develop --manifest-path crates/enclosure-py/Cargo.toml && pytest tests_py -q"
+scaling = "cargo run --release --example scaling"
 
 [dependencies]
 maturin = ">=1.16.0,<2"
