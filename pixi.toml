@@ -10,6 +10,11 @@ test = "cargo test"
 enclosure = "cargo run --quiet"
 test-py = "maturin develop --manifest-path crates/enclosure-py/Cargo.toml && pytest tests_py -q"
 scaling = "cargo run --release --example scaling"
+# Build the djvulibre-python Cython binding against the conda djvulibre
+# 3.5.28 (headers/pkg-config live in the env's lib/pkgconfig, which pixi
+# does not put on PKG_CONFIG_PATH). Needs network access to PyPI, so run
+# it yourself with `! pixi run djvu-build`; the sandbox blocks PyPI.
+djvu-build = "PKG_CONFIG_PATH=\"$PWD/.pixi/envs/default/lib/pkgconfig\" pip install --no-build-isolation djvulibre-python"
 
 [dependencies]
 maturin = ">=1.16.0,<2"
@@ -19,3 +24,6 @@ python = ">=3.14,<3.15"
 marimo = ">=0.26.1,<0.27"
 matplotlib = ">=3.11.2,<4"
 opencv = ">=5.1.0,<6"
+djvulibre = ">=3.5.28,<4"
+cython = ">=3.3.2,<4"
+setuptools = ">=84.2.1,<85"

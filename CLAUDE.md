@@ -39,3 +39,19 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   rectangles, exclusive `r`/`t`; drop fully enclosed rectangles, inner
   only, via `enclosure_py.find_enclosures`). Root `conftest.py` puts the
   project root on `sys.path` for pytest. Tests: `tests_py/test_segmentation.py`.
+- DjVu: conda-forge `djvulibre` 3.5.28 + `cython` 3.3.2 in the pixi env.
+  `djvulibre-python` (python-djvulibre, Cython, needs DjVuLibre >= 3.5.26)
+  is NOT a pixi dep; install with `pixi run djvu-build` (user-run: PyPI
+  blocked in the sandbox). That task prepends
+  `$PWD/.pixi/envs/default/lib/pkgconfig` to `PKG_CONFIG_PATH` (pixi does
+  not set it; headers at `.pixi/envs/default/include/libdjvu/ddjvuapi.h`)
+  and uses `pip install --no-build-isolation`. Requires the `setuptools`
+  pixi dep (djvulibre-python 0.9.3's legacy build backend). Installed and
+  verified 2026-12-20: `segment_djvu_page("archimedes.djvu", 0)` matches
+  the `ddjvu -format=pgm` oracle exactly (127 kept). `page_segmentation/djvu.py`
+  lazily imports `djvu.decode`: `Context`/`FileURI`/`new_document`,
+  `pages[i].decode(wait=True)`, `PageJob.render(RENDER_COLOR, rect, rect,
+  PixelFormatGrey(bpp=8) rows/y top-to-bottom, row_alignment=1,
+  buffer=None)` returns `width*height` bytes. Tests stub `djvu.decode`
+  plus real-file tests that skip if the file/binding is absent:
+  `tests_py/test_djvu_segmentation.py`.

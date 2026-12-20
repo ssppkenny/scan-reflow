@@ -86,6 +86,28 @@ enclosed rectangle using `enclosure_py.find_enclosures`.
 expose the individual stages. Requires the extension built first
 (`pixi run maturin develop ...`); tests in `tests_py/test_segmentation.py`.
 
+### DjVu pages
+
+`page_segmentation.djvu` decodes a page of a `.djvu` book file with the
+Cython bindings from
+[python-djvulibre](https://github.com/FriedrichFroebel/python-djvulibre)
+(PyPI name `djvulibre-python`) and runs the same pipeline on it:
+
+```python
+from page_segmentation.djvu import segment_djvu_page, segment_djvu
+
+rects = segment_djvu_page("book.djvu", page_index=0)  # one page
+all_pages = segment_djvu("book.djvu")                  # list per page
+```
+
+`render_page_grayscale` exposes the decode step alone
+(`PixelFormatGrey`, rows/y top-to-bottom, `RENDER_COLOR`, `buffer=None`
+→ bytes → `uint8` array). The `djvu.decode` import is lazy, so the rest
+of the package works without the binding. Install the binding with
+`pixi run djvu-build` (builds against the conda-forge `djvulibre`
+3.5.28; needs PyPI access, so run it outside the sandbox). Tests stub
+`djvu.decode`; see `tests_py/test_djvu_segmentation.py`.
+
 ## Running
 
 ```sh

@@ -68,3 +68,18 @@ against brute force.
 - [x] 16. Document the segmentation module in README.md and record
       opencv facts in CLAUDE.md.
   Check: `pixi run test-py && pixi run test`
+
+## DjVu page segmentation
+
+- [x] 17. `page_segmentation/djvu.py`: lazy `djvu.decode` import;
+      `render_page_grayscale` (PixelFormatGrey, rows/y top-to-bottom,
+      RENDER_COLOR, buffer=None -> bytes) and `segment_djvu_page` on top
+      of `segment_page`.
+  Check: `pixi run test-py`
+- [x] 18. Tests `tests_py/test_djvu_segmentation.py` with a stubbed
+      `djvu.decode`: nested frames removed, page-index validation,
+      missing-binding ImportError.
+  Check: `pixi run test-py`
+- [x] 19. Docs: README DjVu section + `djvu-build` pixi task (user-run;
+      PyPI blocked in the sandbox); CLAUDE.md env note.
+  Check: `pixi run test-py && pixi run test`

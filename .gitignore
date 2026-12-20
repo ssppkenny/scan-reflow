@@ -12,3 +12,6 @@ __pycache__/
 
 # Local Claude Code permissions
 .claude/settings.local.json
+
+# Local DjVu test files (large, user-supplied)
+*.djvu
