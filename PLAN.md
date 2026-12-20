@@ -83,3 +83,12 @@ against brute force.
 - [x] 19. Docs: README DjVu section + `djvu-build` pixi task (user-run;
       PyPI blocked in the sandbox); CLAUDE.md env note.
   Check: `pixi run test-py && pixi run test`
+
+## DjVu demo in the notebook
+
+- [x] 20. Marimo notebook: page 23 (1-based, index 22) of
+      `archimedes.djvu` — decode via `render_page_grayscale`, stats
+      (components / kept / removed), overlay plot of component bounding
+      boxes (kept green, enclosed red dashed). Graceful message if the
+      binding or file is absent.
+  Check: `pixi run marimo check notebooks/enclosure_demo.py && pixi run python notebooks/enclosure_demo.py`

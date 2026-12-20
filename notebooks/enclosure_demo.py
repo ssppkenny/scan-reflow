@@ -205,5 +205,109 @@ def _(found, plot_rectangles, rects):
     return
 
 
+@app.cell
+def _(mo):
+    import sys
+    from pathlib import Path
+
+    # `page_segmentation` is a top-level package in the project root, but
+    # sys.path[0] is this notebook's directory (notebooks/), so add it.
+    _here = Path(globals().get("__file__", "notebooks/enclosure_demo.py")).resolve()
+    _root = _here.parent.parent
+    if str(_root) not in sys.path:
+        sys.path.insert(0, str(_root))
+
+    from page_segmentation import filter_enclosed, rectangles_from_components
+    from page_segmentation.djvu import render_page_grayscale
+
+    # Page 23, numbered from 1 -> zero-based index 22.
+    _djvu_path = next(
+        (_cand for _cand in (
+            Path.cwd() / "archimedes.djvu",
+            _here.parent / "archimedes.djvu",
+            _here.parent.parent / "archimedes.djvu",
+        ) if _cand.exists()),
+        None,
+    )
+    try:
+        if _djvu_path is None:
+            raise FileNotFoundError("archimedes.djvu not found")
+        _gray = render_page_grayscale(str(_djvu_path), 22)
+        _all_rects = rectangles_from_components(_gray)
+        _kept_idx = set(filter_enclosed(_all_rects))
+    except (ImportError, FileNotFoundError) as _exc:
+        # Binding not built (`pixi run djvu-build`) or file absent: skip
+        # gracefully instead of crashing the notebook.
+        djvu_demo = None
+        _summary = (
+            f"## DjVu page segmentation\n\n"
+            f"Skipped: {_exc}. Build the binding with "
+            f"`pixi run djvu-build` and put `archimedes.djvu` in the "
+            f"project root."
+        )
+    else:
+        djvu_demo = {
+            "gray": _gray,
+            "all": _all_rects,
+            "kept_idx": _kept_idx,
+        }
+        _summary = (
+            f"## DjVu page segmentation — page 23 of `archimedes.djvu`\n\n"
+            f"The page is decoded with `djvu.decode` "
+            f"(`render_page_grayscale`, 1-based page 23 = index 22) and "
+            f"segmented exactly like any image: Otsu binarization, "
+            f"`cv2.connectedComponentsWithStats`, then drop every bounding "
+            f"box fully enclosed by another one.\n\n"
+            f"- Page size: **{_gray.shape[1]} × {_gray.shape[0]}** pixels\n"
+            f"- Connected components: **{len(_all_rects)}**\n"
+            f"- Kept: **{len(_kept_idx)}**, enclosed and removed: "
+            f"**{len(_all_rects) - len(_kept_idx)}**"
+        )
+    mo.md(_summary)
+    return (djvu_demo,)
+
+
+@app.cell
+def _(djvu_demo, mo, plt):
+    import base64 as _base64
+    import io as _io
+
+    if djvu_demo is None:
+        _plot = None
+    else:
+        _gray = djvu_demo["gray"]
+        _height, _width = _gray.shape
+        _fig, _ax = plt.subplots(figsize=(8, 10), dpi=120)
+        _ax.imshow(_gray, cmap="gray", extent=(0, _width, _height, 0))
+        for _idx, (_l, _r, _b, _t) in enumerate(djvu_demo["all"]):
+            if _idx in djvu_demo["kept_idx"]:
+                _ax.add_patch(
+                    plt.Rectangle((_l, _b), _r - _l, _t - _b,
+                                  fill=False, ec="lime", lw=1)
+                )
+            else:
+                _ax.add_patch(
+                    plt.Rectangle((_l, _b), _r - _l, _t - _b,
+                                  fill=False, ec="red", lw=2, ls="--")
+                )
+        _ax.set_xlim(0, _width)
+        _ax.set_ylim(_height, 0)  # image rows grow downwards
+        _ax.set_aspect("equal")
+        _ax.set_xlabel("x", fontsize=14)
+        _ax.set_ylabel("y", fontsize=14)
+        _ax.set_title("green = kept, red dashed = enclosed and removed",
+                      fontsize=15)
+        _buf = _io.BytesIO()
+        _fig.savefig(_buf, format="png", dpi=120, bbox_inches="tight")
+        plt.close(_fig)
+        _uri = _base64.b64encode(_buf.getvalue()).decode("ascii")
+        _plot = mo.Html(
+            f'<img src="data:image/png;base64,{_uri}" '
+            'style="width:760px; max-width:100%; height:auto;" '
+            'alt="DjVu page 23 segmentation">'
+        )
+    _plot
+
+
 if __name__ == "__main__":
     app.run()
