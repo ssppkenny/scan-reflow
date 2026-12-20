@@ -1,0 +1,14 @@
+[package]
+name = "enclosure-py"
+version = "0.1.0"
+edition = "2021"
+description = "Python bindings (PyO3) for the enclosure crate"
+license = "MIT"
+
+[lib]
+name = "enclosure_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+enclosure = { path = "../.." }
+pyo3 = "0.26"

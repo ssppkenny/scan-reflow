@@ -1,0 +1,9 @@
+[build-system]
+requires = ["maturin>=1.0"]
+build-backend = "maturin"
+
+[project]
+name = "enclosure-py"
+version = "0.1.0"
+description = "Rectangle enclosure (Gupta et al., 1995) as a Python extension"
+requires-python = ">=3.9"

@@ -1,0 +1,14 @@
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+
+# Rust build artifacts
+/target/
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local Claude Code permissions
+.claude/settings.local.json
