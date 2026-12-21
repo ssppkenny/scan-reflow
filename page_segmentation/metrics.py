@@ -60,6 +60,15 @@ def otsu_threshold(values) -> float:
     return float((v[i] + v[i + 1]) / 2)
 
 
+def tukey_lower(values) -> float:
+    """Tukey's lower fence Q1 - 1.5 IQR (values below it are outliers)."""
+    v = np.asarray(values, dtype=np.float64)
+    if len(v) == 0:
+        return float("nan")
+    q1, q3 = np.percentile(v, [25, 75])
+    return float(q1 - 1.5 * (q3 - q1))
+
+
 def tukey_upper(values) -> float:
     """Tukey's upper fence Q3 + 1.5 IQR (values above it are outliers)."""
     v = np.asarray(values, dtype=np.float64)
@@ -193,7 +202,8 @@ def page_metrics(boxes: np.ndarray, groups=None, row_profile=None) -> PageMetric
     """Measure :class:`PageMetrics` from component boxes (x0, y0, x1, y1).
 
     Character heights start at the noise valley below the dominant
-    height peak. They end at the line pitch when it is known (a letter
+    height peak, raised to Tukey's lower fence of the log heights above it
+    (punctuation is a low outlier among letters). They end at the line pitch when it is known (a letter
     cannot be taller than the distance between lines; headings, rules
     and figures are) and otherwise at Tukey's fence of the log heights.
     Gaps are measured between neighbours of the same `groups` label
@@ -210,6 +220,11 @@ def page_metrics(boxes: np.ndarray, groups=None, row_profile=None) -> PageMetric
     above = hs[hs >= lo]
     hi = float(np.exp(tukey_upper(np.log(above)))) if len(above) else mode
     hi = max(hi, mode)
+    # The deepest valley can separate scan specks from punctuation instead
+    # of punctuation from letters. Letters dominate a text page, so dots,
+    # commas and dashes are low outliers of the log heights above it.
+    if len(above):
+        lo = max(lo, min(float(np.exp(tukey_lower(np.log(above)))), mode))
     # the tallest regular character bounds the line height from below
     pitch = line_pitch_from_profile(row_profile, hi) if row_profile is not None else 0.0
     if pitch > hi:

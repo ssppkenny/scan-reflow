@@ -148,3 +148,120 @@ against brute force.
       are not text.
       Check: `pixi run test-py` + sampled regression on all four books
 
+
+33. dvurog full-book report (problems.txt), first pass (2026-12-21):
+    - region line pitch searched from one letter height (was char_hi =
+      page pitch, which doubled the pitch of slightly tighter blocks and
+      merged line pairs); page pitch = median weighted by block height.
+    - display lines: centred one-line block between paragraphs with a
+      share of raised glyphs above the page's Tukey fence -> formula;
+      misread formula/paragraph_title lines at the paragraph indent -> text
+      (indent from each block's first row; one line < 1.5 pitches).
+    - captions: verified (body-size font spanning the column -> text),
+      extended by adjacent small-font blocks, inferred from small font
+      under a picture; never joined across a wide gap; caption walk
+      anchored on letters, excludes page furniture.
+    - columns: narrow gutters (wider than the block's word space, three
+      rows, multi-word rows on both sides) split and stop merges.
+    - pictures: box shrunk to its own letter-sized ink (no specks, border
+      slivers, edge components); missed drawings recovered from unowned
+      ink larger than any letter; letterless "text" -> image; tall blocks
+      never inline; multi-line furniture -> text (tables of contents).
+
+34. Automated check against the OCRed EPUB (2026-12-21):
+    `pixi run check-epub [--pages 100-150] [--jobs N] [--fresh]`
+    (tools/check_epub.py; needs Homebrew `tesseract` + `rus`). Each page is
+    segmented and reflowed at scale 1; each reflowed paragraph is cropped
+    from the render and OCRed; the words (Cyrillic/Latin, 2+ letters) are
+    located in the EPUB by 3-gram votes and aligned with difflib (runs of
+    3+ words only; OCR misreads paired by character similarity). Report:
+    reports/epub_check/report.md (worst pages first) + results.json; OCR
+    cached in reports/epub_check/cache. Known EPUB noise: it splits
+    paragraphs at page breaks (so only dialogue starts count as missing
+    breaks), repeats some text, drops most captions and footnotes, has
+    an unclosed <p> around formulas (parser splits at block children),
+    and lays out the table of contents differently (pages 491-497 score
+    high for that reason).
+
+35. Fixes driven by the EPUB check (2026-12-21), clean pages 241 -> 285:
+    checker parser fixes (figure captions, loose text, unclosed <p>);
+    framed-formula frame must be taller than a letter and longer than a
+    pitch (page 361); nested body blocks merge into their container
+    after caption inference (402); captions are obstacles for line ends
+    (402); lines at the page's paragraph indent start paragraphs even
+    after an indented line, and a block flush at that indent is not its
+    own column (46: dialogue); "beside" a picture reaches a pitch above
+    it too (109); body-font block as wide as the column is never a
+    caption, by inference or verification (38, 130); picture seeds are
+    taller than letters or thin strokes (touching letters are not);
+    pieces of a formula's drawn frame (a rule or a side stroke) are
+    dropped from the ends of body text lines, so a column's box does not
+    reach over the caption beside it (373). Clean pages 285 -> 307:
+    the space beside a picture continues down while lines keep the
+    wrapped start (377, 169); a formula under a paragraph grows along
+    its row within that paragraph's width (457); row growth stays within
+    the text boxes' width (page-edge specks merged all of 402); a thin
+    stroke within a word gap of a letter is a dash, not a picture seed
+    (177); a mark within a row and a word gap of it joins that row (the
+    dash before a justified space, 252); a block whose lines all start
+    at the page's paragraph indent is dialogue, not verse (16, 365;
+    missed dialogue breaks 36 -> 9). Where a text box overlaps a
+    picture box, the text keeps only ink chained along its rows to its
+    text outside the picture, or rows of several words of their own (a
+    caption line the picture box reaches over); the drawing's strokes go
+    to the picture (221). A text box mostly inside a picture is text set
+    on it (485 verse). A text column continues into a picture box laid
+    over its end: rows of words within its width, a pitch from its end,
+    join it (372: "обычной единице меры, будут..."), unless letters of
+    the picture still follow, then the text is set inside the picture's
+    shape and stays with it whole (275). Taller-than-letter strokes
+    never join a row of words. A "caption" in the body font starting at
+    the column's left edge, less than a pitch under a body paragraph, is
+    that paragraph's last line (275), in verification and inference. The checker's verdict on a page also depends on
+    how its neighbours' text is located: compare layouts, not only
+    verdicts, when a page changes without a layout change (275, 334).
+36. Lost-ink check (2026-12-21), `tools/check_lost.py`: dvurog 386 -> 437
+    of 497 pages keep all their ink, archimedes 245 -> 291 of 337; EPUB
+    check 309 -> 311. Fixes: a table's grid and frame (long thin rules
+    within a pitch), letter-sized labels and dashed curves next to a
+    picture extend its box; a drawing a text box only partly covers
+    (taller than letters, reaching a pitch out of the box, not a scan
+    border) becomes a picture; recovered ink on a picture's box with no
+    word is the picture's; row growth does not cross onto a picture box;
+    words detached from a column are text blocks of their own, not noise;
+    the caption walk stops at text wrapped into the picture box; the
+    frame-piece rule only drops pieces outside the block's column (wide
+    em dashes stay); diacritics (the breve of "й") are rescued across
+    regions to the letter right below them (diacritic limit measured from
+    the letters' core band), commas hanging under a box join the letter
+    they follow; baseline and x-height come from letter bodies, x-height
+    at least char_lo; a lone letter centred in the text column (a section
+    number) is recovered text.
+    Still lost: dashes chained far from a picture, footnote rules, page
+    numbers the detector missed, a few drop caps, the long division on
+    153 (fragmented; should be one formula block).
+    Page 174: recovered picture pieces side by side in one row with no
+    text between them are one picture (a symbol formula the detector
+    missed: "a", "=", "10" with its exponent); lone marks of no region
+    within a word gap of it (the crosses around the symbol) join it, not
+    letters of words (footnote text under a rule). A wide gap in a row
+    joins two regions only when text lies above or below both of its ends
+    (a label beside the end of a column, "Колода.", stays apart).
+    Caption inference also treats formula blocks as pictures (symbols
+    drawn as formulas, labelled under them: 173, 174); a lone mark with no
+    word within a word gap of a picture's box is the picture's, not
+    recovered text (the prime of "D'" on 73).
+37. Neighbour check (2026-12-21, in progress), `tools/check_neighbours.py`,
+    `pixi run check-neighbours`. Design: reports/Reflow neighbourhood
+    preservation metrics.md (research on 7 papers in
+    ~/Downloads/books/reflow_eval). Area-Voronoi neighbours via
+    cv2.distanceTransformWithLabels; units v1, v2, T_d1, T_d2 from the gap
+    histogram (Kise 1998, t = 0.34). Torn pair = tight (d <= T_d1) or
+    stacked (a rule as wide as its partner over/under it, d < (v1+v2)/2)
+    pair placed in different units whose output gap exceeds T_d2; letters
+    of different source lines are exempt; plus units overlapping only in
+    the output. Archimedes p.54: reports exactly its 4 broken fraction
+    pairs. Next: full runs on dvurog/archimedes to measure false alarms,
+    reading-order (PRImA breakpoint) and split/merge counts, then fix the
+    fraction class (pieces stacked within a line height join their line
+    across regions).

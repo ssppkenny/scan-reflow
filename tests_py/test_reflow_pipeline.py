@@ -136,7 +136,7 @@ def test_lines_words_and_order():
 def test_i_dot_is_one_glyph():
     # Statistics need text around the word: a page holding only "ii" has
     # four components, too few to tell dots from letters.
-    img, _ = text_page([WORDS[0:3] + ["ii"] + WORDS[3:5]] * 4)
+    img, _ = text_page([WORDS[k:k + 3] + ["ii"] + WORDS[3 + k:5 + k] for k in range(4)])
     layout, _ = analyze_page(img, whole_page(img))
     word = layout.regions[0].lines[0].words[3]
     assert len(word.glyphs) == 2
@@ -160,8 +160,11 @@ def test_wide_justified_gap_stays_one_line():
 
 
 def test_line_cut_by_detector_is_merged_but_columns_are_not():
-    img, _ = text_page([WORDS[0:3]] * 10, width=1400)
-    right, _ = text_page([WORDS[3:6]] * 10, x0=760, width=1400)
+    # varied lines: identical lines would line their word gaps up into a
+    # gutter, which real justified text never does
+    left_lines = [WORDS[k % 5:k % 5 + 3] for k in range(10)]
+    img, _ = text_page(left_lines, width=1400)
+    right, _ = text_page([WORDS[3 + k % 4:6 + k % 4] for k in range(10)], x0=760, width=1400)
     two_cols = np.minimum(img, right)
     cols = [Region((0, 0, 700, two_cols.shape[0]), "text", 0.9),
             Region((700, 0, 1400, two_cols.shape[0]), "text", 0.9)]
@@ -174,7 +177,7 @@ def test_line_cut_by_detector_is_merged_but_columns_are_not():
 
 
 def test_missed_text_is_recovered():
-    img, _ = text_page([WORDS[0:4]] * 6)
+    img, _ = text_page([WORDS[k:k + 4] for k in range(6)])
     layout, _ = analyze_page(img, [Region((0, 0, 1000, 140), "text", 0.9)])
     assert sum(len(r.lines) for r in layout.regions) == 6
 
@@ -348,3 +351,195 @@ def test_real_page_328_reflows_every_word():
     res, _img = sess.reflow(a, 700, 0.7, include_furniture=True)
     placed = [(p.region, p.line, p.word) for p in res.placements if p.word >= 0]
     assert placed == all_words(a.layout)
+
+
+# ------------------------------------------------- display lines and blocks
+
+def _stack(*pages):
+    h = sum(p.shape[0] for p in pages)
+    out = np.full((h, max(p.shape[1] for p in pages)), 255, np.uint8)
+    y = 0
+    for p in pages:
+        out[y:y + p.shape[0], : p.shape[1]] = p
+        y += p.shape[0]
+    return out
+
+
+def test_centred_missed_line_is_a_display_block():
+    body = [WORDS[0:6], WORDS[2:8], WORDS[4:10], WORDS[1:7]]
+    top, ext = text_page(body, width=1000)
+    right = int(np.median([e[-1][1] for e in ext]))
+    # "x2 + y2 = z2" with raised exponents: many symbols off the baseline
+    mid = np.full((110, 1000), 255, np.uint8)
+    x = (60 + right) // 2 - 180
+    for sym in ["a", "x", "2", "+", "b", "y", "2", "=", "c", "z", "2"]:
+        if sym == "2":
+            cv2.putText(mid, sym, (x, 60), FONT, 0.6, 0, 2, cv2.LINE_AA)
+            x += 30
+        else:
+            cv2.putText(mid, sym, (x, 70), FONT, 1.0, 0, 2, cv2.LINE_AA)
+            x += 34
+    bottom, _ = text_page(body, width=1000)
+    page = _stack(top, mid, bottom)
+    h1 = top.shape[0]
+    h2 = h1 + mid.shape[0]
+    regions = [Region((40, 30, 980, h1), "text", 0.9),
+               Region((40, h2 + 30, 980, page.shape[0]), "text", 0.9)]
+    layout, _ = analyze_page(page, regions)
+    kinds = [r.kind for r in layout.regions]
+    assert kinds == ["text", "formula", "text"]
+    # a centred line of plain words (a verse line) stays text
+    plain, _ = text_page([["x", "y", "z"]], x0=(60 + right) // 2 - 60, width=1000)
+    layout, _ = analyze_page(_stack(top, plain, bottom), regions)
+    assert [r.kind for r in layout.regions] == ["text", "text", "text"]
+
+
+def test_tall_block_inside_a_text_box_is_not_inline():
+    left, _ = text_page([WORDS[0:6]] * 3, width=1400)
+    right, _ = text_page([WORDS[3:6]] * 12, x0=760, y0=70 + 3 * 44, width=1400,
+                         height=70 + 15 * 44 + 40)
+    page = np.minimum(np.pad(left, ((0, right.shape[0] - left.shape[0]), (0, 0)),
+                             constant_values=255), right)
+    # a table (grid with digits) in the left column, beside the right column
+    t0, t1 = 70 + 4 * 44, 70 + 10 * 44
+    cv2.rectangle(page, (70, t0), (600, t1), 0, 3)
+    cv2.line(page, (70, (t0 + t1) // 2), (600, (t0 + t1) // 2), 0, 3)
+    for k, x in enumerate(range(150, 600, 130)):
+        cv2.line(page, (x + 50, t0), (x + 50, t1), 0, 3)
+        cv2.putText(page, str(k + 1), (x - 20, t0 + 90), FONT, 2.0, 0, 4)
+    regions = [Region((40, 30, 1380, page.shape[0]), "text", 0.9),
+               Region((60, t0 - 10, 610, t1 + 10), "table", 0.6)]
+    layout, _ = analyze_page(page, regions)
+    assert any(r.kind == "table" for r in layout.regions)
+
+
+def test_frame_pieces_leave_text_lines():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _drop_frame_pieces
+
+    pm = PageMetrics(char_lo=19, char_hi=45, char_h=30, letter_gap=4, word_gap_hi=20, pitch=45)
+
+    def word(*boxes):
+        return Word((min(b[0] for b in boxes), min(b[1] for b in boxes),
+                     max(b[2] for b in boxes), max(b[3] for b in boxes)),
+                    [Glyph(b, []) for b in boxes])
+
+    def line(*words):
+        return Line((min(w.box[0] for w in words), min(w.box[1] for w in words),
+                     max(w.box[2] for w in words), max(w.box[3] for w in words)),
+                    (0.0, 0.0), 20.0, list(words))
+
+    text = word((850, 100, 870, 125), (872, 100, 892, 125))
+    small = word((850, 200, 865, 216), (867, 200, 882, 216), (884, 200, 899, 216))
+    rule = word((220, 160, 300, 163), (302, 160, 304, 161), (310, 160, 800, 164))
+    stroke = word((806, 95, 811, 170))
+    more = [line(word((850, y, 870, y + 25), (872, y, 892, y + 25))) for y in (250, 295, 340)]
+    lines = [line(stroke, text), line(rule, word((850, 150, 900, 175))), line(small)] + more
+    out = [RegionLayout((220, 95, 900, 365), "text", 0.9, True, lines, 45.0)]
+    _drop_frame_pieces(out, pm)
+    r = out[0]
+    assert r.box[0] == 850
+    assert [len(l.words) for l in r.lines] == [1, 1, 1, 1, 1, 1]
+    assert r.lines[2].words[0] is small  # small letters are not a rule
+    # a long dash starting a line inside the column stays (an em dash in
+    # a small font is wider than the line pitch)
+    dash = word((850, 410, 900, 413))
+    lines2 = lines[2:] + [line(dash, word((920, 400, 960, 425)))]
+    out = [RegionLayout((850, 95, 960, 425), "text", 0.9, True, lines2, 45.0)]
+    _drop_frame_pieces(out, pm)
+    assert out[0].lines[-1].words[0] is dash
+
+
+def test_dash_set_apart_stays_in_its_line():
+    body = [WORDS[0:6], WORDS[2:8], WORDS[4:10], WORDS[1:7], WORDS[3:9]]
+    page, ext = text_page(body, width=1000)
+    # line 3: a dash, then a justified (wide) space before its first word
+    y = 70 + 2 * 44
+    page[y - 48:y + 14, :] = 255
+    words, _ = text_page([WORDS[4:9]], x0=125, y0=y, width=1000, height=page.shape[0])
+    page = np.minimum(page, words)
+    cv2.line(page, (60, y - 10), (90, y - 10), 0, 3)  # an em dash: shorter than a pitch
+    layout, _ = analyze_page(page, [Region((40, 30, 980, page.shape[0] - 10), "text", 0.9)])
+    assert [r.kind for r in layout.regions] == ["text"]
+    lines = layout.regions[0].lines
+    assert len(lines) == len(body)
+    assert lines[2].words[0].box[0] <= 60 and len(lines[2].words) == 6
+
+
+def test_dialogue_lines_at_the_indent_are_not_verse():
+    from page_segmentation.reflow import _flow
+
+    para = [WORDS[0:6], WORDS[2:8], WORDS[4:10], WORDS[1:5]]
+    top, _ = text_page(para, width=1000, indent_first=True)
+    mid, _ = text_page([WORDS[3:6], WORDS[5:9]], x0=100, width=1000)  # at the indent
+    bottom, _ = text_page(para, width=1000, indent_first=True)
+    page = _stack(top, mid, bottom)
+    h1, h2 = top.shape[0], top.shape[0] + mid.shape[0]
+    regions = [Region((40, 30, 980, h1), "text", 0.9),
+               Region((80, h1 + 20, 980, h2), "text", 0.9),
+               Region((40, h2 + 30, 980, page.shape[0]), "text", 0.9)]
+    layout, _ = analyze_page(page, regions)
+    flow = _flow(layout, False, 22.0)
+    kinds = [f[1] for f in flow if f[0] == "para"]
+    assert "verse" not in kinds
+    assert len(kinds) == 4  # paragraph, two dialogue lines, paragraph
+
+
+def test_text_box_over_a_drawing_leaves_its_strokes():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _give_overlap_to_pictures
+
+    pm = PageMetrics(char_lo=15, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=20, pitch=40)
+    regions = [Region((0, 0, 500, 300), "image", 0.9), Region((100, 250, 1000, 600), "text", 0.9)]
+    boxes = np.array([
+        [700, 260, 715, 280], [718, 260, 733, 280],   # text beside the picture
+        [470, 255, 476, 295],                          # a stroke of the drawing
+        [600, 260, 615, 280], [618, 260, 633, 280],   # text chained to it
+        [150, 262, 165, 282], [168, 262, 183, 282],   # a line of words inside the box
+        [195, 262, 210, 282], [213, 262, 228, 282],
+        [150, 400, 165, 420],                          # text below the picture
+    ])
+    owner = np.array([1] * len(boxes))
+    out = _give_overlap_to_pictures(regions, owner, boxes, pm)
+    assert out[2] == 0  # the stroke goes to the picture
+    assert (out[[0, 1, 3, 4, 5, 6, 7, 8, 9]] == 1).all()
+
+
+def test_text_column_continues_into_a_picture_box():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _give_overlap_to_pictures
+
+    pm = PageMetrics(char_lo=15, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=20, pitch=40)
+    regions = [Region((0, 200, 1000, 900), "chart", 0.9), Region((100, 100, 900, 245), "text", 0.9)]
+    boxes = np.array([
+        [100, 210, 115, 230], [118, 210, 133, 230], [145, 210, 180, 230],  # the column's last line
+        [100, 250, 115, 270], [118, 250, 133, 270],                         # next line, in the chart box
+        [145, 250, 160, 270], [163, 250, 178, 270],
+        [50, 240, 600, 800],                                                # the chart's axes
+        [100, 600, 115, 620], [130, 600, 145, 620],                         # a label far below
+    ])
+    owner = np.array([1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+    out = _give_overlap_to_pictures(regions, owner, boxes, pm)
+    assert (out[3:7] == 1).all()
+    assert (out[7:] == 0).all()
+    # letters of the picture right below that line: text set inside the
+    # picture's shape stays with it, whole
+    narrow = np.vstack([boxes, [[120, 290, 135, 310]]])
+    out = _give_overlap_to_pictures(regions, np.append(owner, 0), narrow, pm)
+    assert (out[3:] == 0).all()
+
+
+def test_last_line_under_a_paragraph_is_not_a_caption():
+    para = [WORDS[0:6], WORDS[2:8], WORDS[4:10], WORDS[1:7], WORDS[0:3]]
+    top, _ = text_page(para, width=1000, indent_first=True)
+    pic = np.full((400, 1000), 255, np.uint8)
+    cv2.rectangle(pic, (30, 20), (990, 380), 0, 4)
+    cv2.circle(pic, (500, 200), 120, 0, 4)
+    page = _stack(top, pic)
+    h1 = top.shape[0]
+    # the detector boxed the short last line apart and called it a caption
+    regions = [Region((40, 30, 980, 70 + 3 * 44 + 12), "text", 0.9),
+               Region((40, 70 + 4 * 44 - 30, 600, 70 + 4 * 44 + 12), "figure_title", 0.6),
+               Region((20, h1, 1000, page.shape[0]), "image", 0.8)]
+    layout, _ = analyze_page(page, regions)
+    assert [r.kind for r in layout.regions if r.is_text] == ["text", "text"]

@@ -12,6 +12,11 @@ test-py = "maturin develop --manifest-path crates/enclosure-py/Cargo.toml && pyt
 scaling = "cargo run --release --example scaling"
 # DjVu reflow prototype (Flet desktop app); optional argument: a .djvu path
 app = "python app/main.py"
+# Compare the reflow of dvurog.djvu with its OCRed EPUB (needs tesseract + rus):
+# report in reports/epub_check/report.md; e.g. `pixi run check-epub --pages 100-150`
+check-epub = "python tools/check_epub.py"
+check-lost = "python tools/check_lost.py"
+check-neighbours = "python tools/check_neighbours.py"
 # Layout model for the app (PP-DocLayout-S ONNX, Apache-2.0), checksum-verified
 get-model = "mkdir -p models/pp_doclayout_s && curl -fsSL -o models/pp_doclayout_s/pp_doclayout_s.onnx https://huggingface.co/stefanj0/PP-DocLayout-S-ONNX/resolve/main/pp_doclayout_s.onnx && echo '33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8  models/pp_doclayout_s/pp_doclayout_s.onnx' | shasum -a 256 -c"
 # Build the djvulibre-python Cython binding against the conda djvulibre

@@ -64,27 +64,116 @@ def _word_space(region: RegionLayout, page_space: float) -> float:
     return float(np.median(gaps)) if gaps else page_space
 
 
+def _others_left(layout: PageLayout, ri: int) -> float | None:
+    """Typical line start (lower-half median) of the other body regions
+    overlapping region `ri` horizontally, or None."""
+    a = layout.regions[ri].box
+    st = [ln.box[0] for k, r in enumerate(layout.regions)
+          if k != ri and _region_class(r) == "body" and min(a[2], r.box[2]) > max(a[0], r.box[0])
+          for ln in r.lines]
+    if not st:
+        return None
+    v = np.asarray(st, dtype=np.float64)
+    return float(np.median(v[v <= np.median(v)]))
+
+
+def _page_indent(layout: PageLayout) -> float:
+    """The page's paragraph indent: median of first-line indents of body
+    regions (first line start right of the region's typical start)."""
+    ind = []
+    for r in layout.regions:
+        if _region_class(r) != "body" or len(r.lines) < 2:
+            continue
+        v = np.asarray([ln.box[0] for ln in r.lines], dtype=np.float64)
+        d = r.lines[0].box[0] - float(np.median(v[v <= np.median(v)]))
+        if d > 0:
+            ind.append(d)
+    return float(np.median(ind)) if ind else 0.0
+
+
+def _flush_is_indent(layout: PageLayout, ri: int, left: float, tol: float) -> bool:
+    """Do lines starting flush at `left` start at the page's paragraph
+    indent (dialogue lines, each its own paragraph) rather than at the edge
+    of a narrow column of their own?"""
+    others = _others_left(layout, ri)
+    return others is not None and abs((left - others) - _page_indent(layout)) <= tol
+
+
+def _column_left(layout: PageLayout, ri: int) -> float:
+    """Left edge of the text column of region `ri`: the typical start of
+    the lines of body regions overlapping it horizontally (lower-half
+    median of line starts: indented first lines do not move it)."""
+    region = layout.regions[ri]
+    a = region.box
+    starts = [ln.box[0] for ln in region.lines]
+    # a block whose lines (after the first) start flush at one position is
+    # its own column, e.g. text set narrow beside a picture
+    if len(starts) >= 3:
+        gaps = _word_gaps(region.lines)
+        tol = float(np.median(gaps)) if gaps else 0.0
+        # the most common start (a full-width line at the block's end must
+        # not set the edge of a narrow column)
+        rest = starts[1:]
+        counts = [sum(1 for v in rest if abs(v - u) <= tol) for u in rest]
+        left = rest[int(np.argmax(counts))]
+        flush = max(counts)
+        if 2 * flush > len(rest) and not _flush_is_indent(layout, ri, left, tol):
+            return float(min(v for v in rest if abs(v - left) <= tol))
+    for k, r in enumerate(layout.regions):
+        if k != ri and _region_class(r) == "body" and min(a[2], r.box[2]) > max(a[0], r.box[0]):
+            starts.extend(ln.box[0] for ln in r.lines)
+    st = np.asarray(starts, dtype=np.float64)
+    return float(np.median(st[st <= np.median(st)]))
+
+
 def _column_right(layout: PageLayout, ri: int, rj: int | None) -> float:
-    lines = list(layout.regions[ri].lines)
-    if rj is not None:
-        a, b = layout.regions[ri].box, layout.regions[rj].box
-        if min(a[2], b[2]) > max(a[0], b[0]):  # same column
-            lines += layout.regions[rj].lines
-    return max(ln.box[2] for ln in lines)
+    """Right edge of the text column of region `ri`: its own right edge
+    when its lines are justified to it (a narrow block beside a picture),
+    otherwise the farthest line end of any body text region overlapping it
+    (a small region of short dialogue lines does not define a column)."""
+    region = layout.regions[ri]
+    a = region.box
+    own = [ln.box[2] for ln in region.lines]
+    right = max(own)
+    # a justified block (most lines but the last end flush at its right
+    # edge) is its own column, e.g. text set narrow beside a picture
+    if len(own) >= 3:
+        gaps = _word_gaps(region.lines)
+        tol = float(np.median(gaps)) if gaps else 0.0
+        flush = sum(1 for e in own[:-1] if right - e <= tol)
+        if 2 * flush > len(own) - 1:
+            return right
+    ends = list(own)
+    for k, r in enumerate(layout.regions):
+        if k == ri or _region_class(r) != "body":
+            continue
+        if min(a[2], r.box[2]) > max(a[0], r.box[0]):
+            ends.extend(ln.box[2] for ln in r.lines)
+    return max(ends)
 
 
-def starts_paragraph(line: Line, prev: Line | None, column_right: float, space: float) -> bool:
+def starts_paragraph(line: Line, prev: Line | None, column_right: float, space: float,
+                     line_left: float | None = None, prev_left: float | None = None) -> bool:
     """Does `line` start a new paragraph after `prev` (previous line in
     reading order)?
 
     Yes when there is no previous line, when `line` is indented relative
-    to `prev` by more than a word space, or when `prev` ended early: the
+    to `prev` or to its column's left edge `line_left` by more than a word
+    space, or when `prev` ended early: the
     first word of `line` would have fitted after it (a typesetter would
     have put it there unless the paragraph ended).
     """
     if prev is None:
         return True
-    if line.box[0] - prev.box[0] > space:
+    # indents are measured from each line's own left edge of free space
+    # (a picture on the left moves it); `column_right` is the right edge
+    # of free space after `prev` (a picture on the right moves it)
+    shift = (line_left - prev_left) if line_left is not None and prev_left is not None else 0.0
+    if line.box[0] - prev.box[0] - shift > space:
+        return True
+    # indented from its own column edge: a paragraph start even when the
+    # previous line was indented too (consecutive dialogue lines)
+    if line_left is not None and line.box[0] - line_left > space:
         return True
     first = line.words[0].box
     return prev.box[2] + space + (first[2] - first[0]) <= column_right
@@ -107,9 +196,42 @@ def paragraphs(region: RegionLayout, page_space: float | None = None) -> list[li
     return paras
 
 
+def _is_verse(layout: PageLayout, ri: int, space: float) -> bool:
+    """A verse (or similar line-by-line) block: inset from the page's text
+    column on both sides by more than a word space, with ragged lines
+    (most lines do not end at the block's right edge, unlike justified
+    prose) or with every line starting at the same position."""
+    r = layout.regions[ri]
+    if len(r.lines) < 2:
+        return False
+    others = [o for k, o in enumerate(layout.regions)
+              if k != ri and o.is_text and o.lines and len(o.lines) >= 2
+              and min(r.box[2], o.box[2]) > max(r.box[0], o.box[0])]
+    if not others:
+        return False
+    col_left = float(np.median([min(l.box[0] for l in o.lines) for o in others]))
+    col_right = float(np.median([max(l.box[2] for l in o.lines) for o in others]))
+    left = min(l.box[0] for l in r.lines)
+    right = max(l.box[2] for l in r.lines)
+    if left - col_left <= space or col_right - right <= space:
+        return False
+    # every line starting at one position (no paragraph indent): verse
+    # lines of nearly equal length look justified, prose has indents
+    if max(l.box[0] for l in r.lines) - left <= space:
+        # ... unless that position is the page's paragraph indent: lines
+        # of dialogue, each its own paragraph
+        return not _flush_is_indent(layout, ri, left, space)
+    flush = sum(1 for l in r.lines[:-1] if right - l.box[2] <= space)
+    return 2 * flush <= len(r.lines) - 1
+
+
 def _region_class(region: RegionLayout) -> str:
+    """Flow class: paragraphs never continue across classes (a caption is
+    not part of the body paragraph before it)."""
     if not (region.is_text and region.lines):
         return "block"
+    if region.kind in ("figure_title", "table_title", "chart_title"):
+        return "caption"
     return "note" if region.kind in ("footnote", "aside_text") else "body"
 
 
@@ -121,6 +243,76 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
     detector often cuts a paragraph into several boxes)."""
     flow = []
     prev_ri = None
+    # obstacles beside body text: pictures, formulas, and captions (a
+    # caption beside a column narrows it just as its picture does)
+    blocks = [r.box for r in layout.regions
+              if not (r.is_text and r.lines) or r.kind in ("figure_title", "table_title", "chart_title")]
+
+    reach = _page_pitch(layout)
+    all_lines = [l for r in layout.regions if r.is_text for l in r.lines]
+
+    def near(ln, b):
+        # the text wrapped around a picture often runs a line past its
+        # lower edge: a line within one pitch below still counts
+        # (and a line within one pitch above it: its top margin)
+        return min(ln.box[3], b[3] + reach) > max(ln.box[1], b[1] - reach)
+
+    def wrap_bottom(b):
+        """Lower edge of the space beside block `b`: the wrap continues
+        down while consecutive lines keep the wrapped edge (start right of
+        the typical start of the lines beside it, or end left of their
+        typical end); the first line crossing it ends the wrap."""
+        bottom = b[3] + reach
+        for side in (0, 1):
+            if side == 0:  # text on the right of the block
+                wrapped = [l for l in all_lines if near(l, b) and b[2] <= l.box[0]]
+                edge = [l.box[0] for l in wrapped]
+            else:  # text on the left
+                wrapped = [l for l in all_lines if near(l, b) and l.box[2] <= b[0]]
+                edge = [-l.box[2] for l in wrapped]
+            if not wrapped:
+                continue
+            v = np.asarray(edge, dtype=np.float64)
+            e = float(np.median(v[v <= np.median(v)]))
+            cur = max(l.box[3] for l in wrapped)
+            for l in sorted(all_lines, key=lambda l: l.box[1]):
+                if (l.box[1] + l.box[3]) / 2 <= cur:
+                    continue
+                if l.box[1] - cur > reach:
+                    break
+                if (l.box[0] if side == 0 else -l.box[2]) < e - page_space:
+                    break
+                cur = l.box[3]
+            bottom = max(bottom, cur)
+        return bottom
+
+    wrap = {tuple(b): wrap_bottom(b) for b in blocks}
+
+    def beside(ln, b):
+        return min(ln.box[3], wrap[tuple(b)]) > max(ln.box[1], b[1] - reach)
+
+    def free_right(ln, right):
+        """right edge of free space after a line: the column edge, or, beside
+        a picture/block on its right, the typical end of the lines beside it"""
+        edges = []
+        for b in blocks:
+            if beside(ln, b) and b[0] >= ln.box[2]:
+                ends = [l.box[2] for l in all_lines if beside(l, b) and b[0] >= l.box[2]]
+                edges.append(float(np.median(ends)) if ends else b[0])
+        return min([right] + edges)
+
+    def free_left(ln, left):
+        """left edge of free space: the column edge, or, beside a picture on
+        the left, the typical start of the lines beside it (the gap between
+        a picture and its text is a margin, not an indent)"""
+        edges = []
+        for b in blocks:
+            if beside(ln, b) and b[2] <= ln.box[0]:
+                starts = [l.box[0] for l in all_lines if beside(l, b) and b[2] <= l.box[0]]
+                st = np.asarray(starts, dtype=np.float64)
+                edges.append(float(np.median(st[st <= np.median(st)])) if len(st) else b[2])
+        return max([left] + edges)
+
     for ri, region in enumerate(layout.regions):
         if region.kind in FURNITURE_KINDS and not include_furniture:
             continue
@@ -129,16 +321,47 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
             flow.append(("block", ri))
             prev_ri = None
             continue
+        if cls == "caption":
+            # a caption is one paragraph of (usually centred) lines
+            flow.append(("para", "caption", [(ri, li) for li in range(len(region.lines))]))
+            prev_ri = None
+            continue
+        if cls == "body" and _is_verse(layout, ri, page_space):
+            flow.append(("para", "verse", [(ri, li) for li in range(len(region.lines))]))
+            prev_ri = None
+            continue
         space = _word_space(region, page_space)
+        # typical start of the region's lines (indented first lines and a
+        # few full-width lines above a picture do not move it)
+        free = [l.box[0] for l in region.lines
+                if not any(beside(l, b) and b[2] <= l.box[0] for b in blocks)]
+        st = np.array(free or [l.box[0] for l in region.lines], dtype=np.float64)
+        region_left = float(np.median(st[st <= np.median(st)]))
+        # lines all starting at the page's paragraph indent are paragraph
+        # starts (dialogue), measured from the page's column edge
+        if _flush_is_indent(layout, ri, region_left, space):
+            region_left = _others_left(layout, ri)
         for li, ln in enumerate(region.lines):
             if li > 0:
                 prev, right = region.lines[li - 1], _column_right(layout, ri, None)
+                prev_region_left = region_left
             elif prev_ri is not None and flow and flow[-1][0] == "para" and flow[-1][1] == cls:
                 pri, pli = flow[-1][2][-1]
-                prev, right = layout.regions[pri].lines[pli], _column_right(layout, ri, pri)
+                # would the word have fitted on the previous line: measured
+                # in the previous line's own column
+                prev, right = layout.regions[pri].lines[pli], _column_right(layout, pri, None)
+                pst = np.array([l.box[0] for l in layout.regions[pri].lines
+                                if not any(beside(l, b) and b[2] <= l.box[0] for b in blocks)]
+                               or [l.box[0] for l in layout.regions[pri].lines], dtype=np.float64)
+                prev_region_left = float(np.median(pst[pst <= np.median(pst)]))
             else:
                 prev, right = None, 0.0
-            if starts_paragraph(ln, prev, right, space):
+                prev_region_left = region_left
+            if prev is not None:
+                right = free_right(prev, right)
+            if starts_paragraph(ln, prev, right, space,
+                                free_left(ln, region_left),
+                                free_left(prev, prev_region_left) if prev is not None else None):
                 flow.append(("para", cls, [(ri, li)]))
             else:
                 flow[-1][2].append((ri, li))
@@ -198,11 +421,9 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
         # indent: how far the first line starts right of the column edge,
         # taken from the paragraph's second line, else the line before it
         first = r0.lines[refs[0][1]]
-        ref = layout.regions[refs[1][0]].lines[refs[1][1]] if len(refs) > 1 else prev_line
-        if ref is not None and min(ref.box[2], first.box[2]) > max(ref.box[0], first.box[0]):
-            indent = max(0.0, (first.box[0] - ref.box[0]) * zoom)
-        else:
-            indent = 0.0
+        # indent: how far the first line starts right of the text column's
+        # left edge (the nearest line start of the body text around it)
+        indent = max(0.0, (first.box[0] - _column_left(layout, refs[0][0])) * zoom)
         indent = min(indent, avail / 4)
         items = []
         for ri, li in refs:
@@ -210,6 +431,40 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             for wi, wd in enumerate(ln.words):
                 items.append((ri, li, wi, wd, ln))
         out_lines: list[list[tuple]] = []
+        starts: list[float] = []
+        if cls == "verse":
+            # keep the line breaks; centre the block; wrap a line wider than
+            # the page with a hanging indent of two word spaces
+            def nat(ws):
+                return sum((w[3].box[2] - w[3].box[0]) * zoom for w in ws) + space * (len(ws) - 1)
+            src_lines: dict = {}
+            for it in items:
+                src_lines.setdefault((it[0], it[1]), []).append(it)
+            widths_nat = [nat(ws) for ws in src_lines.values()]
+            block_w = min(float(avail), max(widths_nat)) if widths_nat else 0.0
+            left0 = (avail - block_w) / 2
+            hang = 2 * space
+            for ws in src_lines.values():
+                row, x, first_row = [], left0, True
+                for it in ws:
+                    w = (it[3].box[2] - it[3].box[0]) * zoom
+                    sc = 1.0
+                    if w > avail - hang:
+                        sc = (avail - hang) / w
+                        w = float(avail - hang)
+                    need = w if not row else space + w
+                    if row and x + need > avail:
+                        out_lines.append(row)
+                        starts.append(left0 if first_row else min(left0 + hang, avail - w))
+                        first_row = False
+                        row, x = [], min(left0 + hang, avail - w)
+                        need = w
+                    row.append((it, w, sc))
+                    x += need
+                if row:
+                    out_lines.append(row)
+                    starts.append(left0 if first_row else min(left0 + hang, max(0.0, avail - sum(r[1] for r in row))))
+            items = []
         cur: list[tuple] = []
         x = indent
         for it in items:
@@ -229,12 +484,31 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
         if cur:
             out_lines.append(cur)
 
+        if cls == "caption":
+            indent = 0.0
+            # rebuild rows without the paragraph indent, then centre them
+            out_lines, cur, x = [], [], 0.0
+            for it in items:
+                w = (it[3].box[2] - it[3].box[0]) * zoom
+                sc = 1.0
+                if w > avail:
+                    sc, w = avail / w, float(avail)
+                need = w if not cur else space + w
+                if cur and x + need > avail:
+                    out_lines.append(cur)
+                    cur, x, need = [], 0.0, w
+                cur.append((it, w, sc))
+                x += need
+            if cur:
+                out_lines.append(cur)
+            starts = [(avail - (sum(w for _, w, _ in row) + space * (len(row) - 1))) / 2
+                      for row in out_lines]
         for k, row in enumerate(out_lines):
-            start = indent if k == 0 else 0.0
+            start = starts[k] if starts else (indent if k == 0 else 0.0)
             widths = [w for _, w, _ in row]
             gap = space
             last = k == len(out_lines) - 1
-            if justify and not last and len(row) > 1:
+            if justify and not last and len(row) > 1 and cls not in ("verse", "caption"):
                 g = (avail - start - sum(widths)) / (len(row) - 1)
                 if g <= max_stretch * space:
                     gap = g

@@ -324,11 +324,21 @@ def _dewarp_displacement(
     degree = _supported_degree(accepted)
     if degree == 0:
         return None  # flat page: the lines are straight within their noise
-    if degree == 1:  # tilt only: drop the curvature term
-        accepted = [(y0, 0.0, b, *rest) for y0, _a, b, *rest in accepted]
+    # Curvature is local (a page curls near the spine, its lower lines can
+    # be straight): once the page needs a correction, each line keeps only
+    # the terms its own samples support, chosen by the same criterion.
+    accepted = [
+        (y0, a if d >= 2 else 0.0, b if d >= 1 else 0.0, *rest)
+        for (y0, a, b, *rest), d in ((ln, _supported_degree([ln])) for ln in accepted)
+    ]
     H, W = gray.shape
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    u = np.clip((xx - float(xc)) / float(span), -1, 1).astype(np.float32)
+    # only as far as the fitted lines reach: beyond them (another column, a
+    # caption beside a picture) the correction is held constant, never
+    # extrapolated
+    u_lo = max(-1.0, min(float(entry[5].min()) for entry in accepted))
+    u_hi = min(1.0, max(float(entry[5].max()) for entry in accepted))
+    u = np.clip((xx - float(xc)) / float(span), u_lo, u_hi).astype(np.float32)
     rows = np.arange(H, dtype=np.float64)
     Y0 = np.array([entry[0] for entry in accepted])
     a_y = np.interp(rows, Y0, [entry[1] for entry in accepted]).astype(np.float32)[:, None]

@@ -80,32 +80,51 @@ def _intersection(a, b) -> int:
     return max(0, w) * max(0, h)
 
 
-def _drop_nested_duplicates(regions: list[Region]) -> list[Region]:
-    """Resolve overlapping detections, keeping the higher-scoring one.
+def _union_box(a, b):
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
 
-    - Same group (text/non-text): a region whose area lies mostly
-      (more than half) inside a kept region is a sub-block of it.
-    - Different groups: two boxes that are mostly the same box
-      (intersection over union above one half) are one object the
-      detector could not decide on (e.g. two text lines also reported
-      as a formula). A small box inside a big one of the other group is
-      kept: an inline formula block or a figure inside a text box.
+
+def _drop_nested_duplicates(regions: list[Region]) -> list[Region]:
+    """Resolve overlapping detections so that regions never nest.
+
+    - Same group (text/non-text): when one region lies mostly (more than
+      half of its area) inside another, they describe the same content at
+      two levels (a paragraph and a sub-block, or a page-sized box around
+      several paragraphs). They are merged into their union, with the kind
+      and score of the more confident detection. Repeated until no such
+      pair is left.
+    - Different groups: two boxes that are mostly the same box (intersection
+      over union above one half) are one object the detector could not
+      decide on; the more confident one is kept. A small box inside a big
+      one of the other group stays: an inline formula or a figure inside a
+      text box.
     """
-    kept: list[Region] = []
-    for r in sorted(regions, key=lambda r: -r.score):
-        if r.area == 0:
-            continue
-        dup = False
-        for k in kept:
-            inter = _intersection(k.box, r.box)
-            if k.is_text == r.is_text:
-                dup = 2 * inter > r.area
-            else:
-                dup = 2 * inter > k.area + r.area - inter
-            if dup:
+    regs = [r for r in regions if r.area > 0]
+    changed = True
+    while changed:
+        changed = False
+        regs.sort(key=lambda r: -r.score)
+        for i in range(len(regs)):
+            for j in range(i + 1, len(regs)):
+                a, b = regs[i], regs[j]
+                if a.is_text != b.is_text:
+                    continue
+                inter = _intersection(a.box, b.box)
+                if 2 * inter > min(a.area, b.area):
+                    best = a if a.score >= b.score else b
+                    regs[i] = Region(_union_box(a.box, b.box), best.kind, best.score)
+                    del regs[j]
+                    changed = True
+                    break
+            if changed:
                 break
-        if not dup:
-            kept.append(r)
+    kept: list[Region] = []
+    for r in sorted(regs, key=lambda r: -r.score):
+        if any(k.is_text != r.is_text
+               and 2 * _intersection(k.box, r.box) > k.area + r.area - _intersection(k.box, r.box)
+               for k in kept):
+            continue
+        kept.append(r)
     return kept
 
 

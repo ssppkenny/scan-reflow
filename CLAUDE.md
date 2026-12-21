@@ -99,3 +99,15 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   two subfolders; math lines: Lin et al. ICDAR 2013, Aly/Uchida/Suzuki
   2008).
 
+- EPUB regression check (2026-12-21): `pixi run check-epub` compares the
+  dvurog.djvu reflow (Tesseract OCR of each reflowed paragraph) with the
+  OCRed `dvurog.epub`; report in `reports/epub_check/report.md`. Use it
+  after layout changes instead of asking the user to re-test whole books.
+  See PLAN.md step 34 for the EPUB's known noise.
+- Lost-ink check (2026-12-21): `pixi run check-lost [--book X.djvu]
+  [--pages ...]` checks that every ink component of a page reaches the
+  reflow (a placed word's components, or inside a placed block's box);
+  page furniture, specks (below the Otsu split of glyph sizes, 1-px
+  slivers), page-edge and margin ink are counted apart. Report and crops
+  of lost groups in `reports/lost_check/`. Run it with check-epub after
+  layout changes; compare layouts, not only verdicts.
