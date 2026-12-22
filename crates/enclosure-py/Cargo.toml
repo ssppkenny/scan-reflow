@@ -3,7 +3,7 @@ name = "enclosure-py"
 version = "0.1.0"
 edition = "2021"
 description = "Python bindings (PyO3) for the enclosure crate"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "enclosure_py"

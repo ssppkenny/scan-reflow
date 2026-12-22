@@ -3,7 +3,7 @@ name = "enclosure"
 version = "0.1.0"
 edition = "2021"
 description = "Rectangle enclosure via 3D/4D dominance reporting (Gupta et al., 1995, sections 3-4)"
-license = "MIT"
+license = "Apache-2.0"
 
 [workspace]
 members = [".", "crates/enclosure-py"]
