@@ -5,12 +5,11 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
 
 ## Environment
 
-- Project root: `/Users/sergey.mikhno/code/python/new_enclosure`
 - Git repository, branch `main` (initial commit `88bcd70`).
-- Spec source: `Enclosure.tex` (863 lines) — read it before implementing
+- Spec source: `Enclosure.tex` (863 lines, a local transcription of the paper, not in git) — read it before implementing
   a section; do not guess algorithm details from memory.
 - `pixi` 0.87.0 at `/opt/homebrew/bin/pixi` — task runner / workspace.
-- `rustc` / `cargo` 1.99.0 via rustup at `/Users/sergey.mikhno/.cargo/bin`
+- `rustc` / `cargo` 1.99.0 via rustup at `~/.cargo/bin`
   (pixi tasks call `cargo` directly; no pixi-managed Rust toolchain yet).
 - Once scaffolded: run tests with `pixi run test` (`cargo test`).
 - Python 3.14.11 (pixi, pinned `<3.15` — PyO3 0.26 supports up to 3.14),

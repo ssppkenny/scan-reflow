@@ -1,8 +1,17 @@
-# new_enclosure
+# scan-reflow
+
+Reflows scanned books, including mathematics, for reading on a phone: a page
+is split into words, formulas and pictures, which are laid out again for a
+narrow screen. `PLAN.md` has the state of the work and the quality checks.
+
+The project grew out of an implementation of rectangle enclosure, which the
+page segmentation uses to drop enclosed rectangles.
+
+## Rectangle enclosure
 
 Rectangle enclosure via 4D dominance reporting, implementing sections 3–4 of
 Gupta, Janardan, Smid & Dasgupta, *"The rectangle enclosure and
-point-dominance problems revisited"* (1995, `Enclosure.tex`).
+point-dominance problems revisited"* (1995).
 
 A rectangle `[l, r] × [b, t]` maps to the point `(l, b, −r, −t)` in ℝ⁴, and
 one rectangle encloses another iff the inner rectangle's point dominates the

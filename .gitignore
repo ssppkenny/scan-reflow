@@ -18,3 +18,12 @@ __pycache__/
 
 # Downloaded layout model weights (pixi run get-model)
 models/**/*.onnx
+
+# Transcription of the 1995 paper (its text is the authors')
+Enclosure.tex
+
+# Books, papers and generated check reports
+*.epub
+document_layout/
+problems.txt
+reports/*/
