@@ -302,3 +302,8 @@ claim is the proof sketch above.
 Correctness is verified by randomized differential tests against brute
 force at every level (vEB vs. `BTreeSet`; `Clean`, `Sweep`, `3Ddom`,
 4D dominance, and `find_enclosures` vs. brute force).
+
+## License
+
+Apache License 2.0, see [LICENSE](LICENSE). The page layout model
+(PP-DocLayout-S) is downloaded separately and is also under Apache 2.0.
