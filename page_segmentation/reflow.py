@@ -4,7 +4,9 @@ Words are moved as images: each word keeps its original pixels (only the
 ink of its own glyph components, so no pieces of neighbouring lines),
 is scaled by ``zoom`` and placed on new lines with a greedy line breaker.
 Text regions are split into paragraphs (first-line indent or a short
-previous line); non-text regions (pictures, tables, formulas) are copied
+previous line). A word the book broke at a line end is put together again
+without its hyphen, or broken at the same place with the hyphen when it
+does not fit on the new line. Non-text regions (pictures, tables, formulas) are copied
 as blocks, scaled down if wider than the page. Running headers, footers
 and page numbers are skipped unless ``include_furniture`` is set.
 
@@ -20,7 +22,7 @@ import cv2
 import numpy as np
 
 from page_segmentation.layout import FURNITURE_KINDS
-from page_segmentation.textlayout import Line, PageLayout, RegionLayout
+from page_segmentation.textlayout import Line, PageLayout, RegionLayout, Word
 
 __all__ = ["Placement", "ReflowResult", "reflow", "render", "paragraphs", "starts_paragraph"]
 
@@ -32,6 +34,7 @@ class Placement:
     word: int         # source word index, -1 for a block
     src: tuple[int, int, int, int]   # source box (x0, y0, x1, y1), page pixels
     dst: tuple[int, int, int, int]   # destination box (x0, y0, x1, y1), output pixels
+    hyphen_dropped: bool = False     # the word's last glyph, a line-end hyphen, is left out
 
 
 @dataclass(frozen=True)
@@ -194,6 +197,83 @@ def paragraphs(region: RegionLayout, page_space: float | None = None) -> list[li
         else:
             paras[-1].append(i)
     return paras
+
+
+def ends_with_hyphen(line: Line) -> bool:
+    """Does the last word of a printed line end with a hyphen?
+
+    A hyphen is a flat mark (wider than tall, narrower than an x-height: a
+    dash is wider) after at least one other glyph of the word, with its
+    middle in the middle half of the x-height (a period or comma sits on
+    the baseline)."""
+    if not line.words or len(line.words[-1].glyphs) < 2:
+        return False
+    x0, y0, x1, y1 = line.words[-1].glyphs[-1].box
+    w, h = x1 - x0, y1 - y0
+    if not (h < w < line.x_height):
+        return False
+    up = (line.baseline_at((x0 + x1) / 2) - (y0 + y1) / 2) / line.x_height
+    return 0.25 <= up <= 0.75
+
+
+def _without_last_glyph(wd: Word) -> Word:
+    gl = wd.glyphs[:-1]
+    b = np.array([g.box for g in gl])
+    return Word((int(b[:, 0].min()), int(b[:, 1].min()), int(b[:, 2].max()), int(b[:, 3].max())), gl)
+
+
+def _letter_gap(lines: list[Line]) -> float:
+    """Typical gap between the glyphs of a word (median, 0 without any)."""
+    g = [b.box[0] - a.box[2] for ln in lines for wd in ln.words for a, b in zip(wd.glyphs, wd.glyphs[1:])]
+    return max(0.0, float(np.median(g))) if g else 0.0
+
+
+def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joint: float,
+               zoom: float) -> list[list[tuple]]:
+    """Greedy line filling. `items` are ``(region, line, word index, Word,
+    Line, hyphenated)``; the result rows hold ``(item, width, scale, glued)``,
+    `glued` marking the second part of a word joined to the part before it
+    by the letter gap `joint` instead of a word space.
+
+    A hyphenated item and the next one are one word: they are joined
+    without the hyphen when both fit, else broken at the hyphen, else moved
+    to the next row together."""
+    rows: list[list[tuple]] = []
+    cur: list[tuple] = []
+    x, glued, i = start, False, 0
+
+    def width(wd):
+        return (wd.box[2] - wd.box[0]) * zoom
+
+    while i < len(items):
+        it = items[i]
+        w, sc = width(it[3]), 1.0
+        if w > avail:  # a single word wider than the page: shrink it
+            w, sc = float(avail), avail / w
+        lead = joint if glued else space if cur else 0.0
+        joins = it[5] and i + 1 < len(items)
+        if joins:
+            part = _without_last_glyph(it[3])
+            if x + lead + width(part) + joint + width(items[i + 1][3]) <= avail:
+                cur.append((it[:3] + (part,) + it[4:], width(part), 1.0, glued))
+                x += lead + width(part)
+                glued = True
+                i += 1
+                continue
+        if cur and x + lead + w > avail:
+            rows.append(cur)
+            cur, x, glued = [], 0.0, False
+            continue  # the same item on a new row
+        cur.append((it[:5] + (False,), w, sc, glued))
+        x += lead + w
+        glued = False
+        i += 1
+        if joins:  # broken at its hyphen: the rest starts the next row
+            rows.append(cur)
+            cur, x = [], 0.0
+    if cur:
+        rows.append(cur)
+    return rows
 
 
 def _is_verse(layout: PageLayout, ri: int, space: float) -> bool:
@@ -428,8 +508,11 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
         items = []
         for ri, li in refs:
             ln: Line = layout.regions[ri].lines[li]
+            # the book's own line break inside a word (a verse keeps its lines)
+            broken = cls != "verse" and (ri, li) != refs[-1] and ends_with_hyphen(ln)
             for wi, wd in enumerate(ln.words):
-                items.append((ri, li, wi, wd, ln))
+                items.append((ri, li, wi, wd, ln, broken and wi == len(ln.words) - 1))
+        joint = _letter_gap([layout.regions[ri].lines[li] for ri, li in refs]) * zoom
         out_lines: list[list[tuple]] = []
         starts: list[float] = []
         if cls == "verse":
@@ -459,78 +542,51 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                         first_row = False
                         row, x = [], min(left0 + hang, avail - w)
                         need = w
-                    row.append((it, w, sc))
+                    row.append((it, w, sc, False))
                     x += need
                 if row:
                     out_lines.append(row)
                     starts.append(left0 if first_row else min(left0 + hang, max(0.0, avail - sum(r[1] for r in row))))
             items = []
-        cur: list[tuple] = []
-        x = indent
-        for it in items:
-            wd = it[3]
-            w = (wd.box[2] - wd.box[0]) * zoom
-            sc = 1.0
-            if w > avail:  # a single word wider than the page: shrink it
-                sc = avail / w
-                w = float(avail)
-            need = w if not cur else space + w
-            if cur and x + need > avail:
-                out_lines.append(cur)
-                cur, x = [], 0.0
-                need = w
-            cur.append((it, w, sc))
-            x += need
-        if cur:
-            out_lines.append(cur)
-
-        if cls == "caption":
+        if cls == "caption":  # no paragraph indent; centred rows
             indent = 0.0
-            # rebuild rows without the paragraph indent, then centre them
-            out_lines, cur, x = [], [], 0.0
-            for it in items:
-                w = (it[3].box[2] - it[3].box[0]) * zoom
-                sc = 1.0
-                if w > avail:
-                    sc, w = avail / w, float(avail)
-                need = w if not cur else space + w
-                if cur and x + need > avail:
-                    out_lines.append(cur)
-                    cur, x, need = [], 0.0, w
-                cur.append((it, w, sc))
-                x += need
-            if cur:
-                out_lines.append(cur)
-            starts = [(avail - (sum(w for _, w, _ in row) + space * (len(row) - 1))) / 2
-                      for row in out_lines]
+            out_lines = _fill_rows(items, avail, 0.0, space, joint, zoom)
+            starts = [(avail - sum(w for _, w, _, _ in row)
+                       - sum(joint if g else space for _, _, _, g in row[1:])) / 2 for row in out_lines]
+        elif items:
+            out_lines = _fill_rows(items, avail, indent, space, joint, zoom)
         for k, row in enumerate(out_lines):
             start = starts[k] if starts else (indent if k == 0 else 0.0)
-            widths = [w for _, w, _ in row]
+            widths = [w for _, w, _, _ in row]
+            joints = sum(1 for r in row[1:] if r[3])
+            spaces = len(row) - 1 - joints
             gap = space
             last = k == len(out_lines) - 1
-            if justify and not last and len(row) > 1 and cls not in ("verse", "caption"):
-                g = (avail - start - sum(widths)) / (len(row) - 1)
+            if justify and not last and spaces > 0 and cls not in ("verse", "caption"):
+                g = (avail - start - sum(widths) - joints * joint) / spaces
                 if g <= max_stretch * space:
                     gap = g
 
             def bl(it):
                 return it[4].baseline_at((it[3].box[0] + it[3].box[2]) / 2)
 
-            asc = max((bl(it) - it[3].box[1]) * zoom * sc for it, _, sc in row)
-            desc = max((it[3].box[3] - bl(it)) * zoom * sc for it, _, sc in row)
+            asc = max((bl(it) - it[3].box[1]) * zoom * sc for it, _, sc, _ in row)
+            desc = max((it[3].box[3] - bl(it)) * zoom * sc for it, _, sc, _ in row)
             asc, desc = max(asc, 1.0), max(desc, 0.0)
             if prev_desc is None:
                 base = y + asc
             else:
                 base = max(y_base_prev + pitch, y_base_prev + prev_desc + asc + 1)
             xcur = m + start
-            for it, w, sc in row:
-                ri, li, wi, wd, _ln = it
+            for n, (it, w, sc, glued) in enumerate(row):
+                ri, li, wi, wd, _ln, dropped = it
+                if n:
+                    xcur += joint if glued else gap
                 top = base - (bl(it) - wd.box[1]) * zoom * sc
                 h = (wd.box[3] - wd.box[1]) * zoom * sc
                 dst = (int(round(xcur)), int(round(top)), int(round(xcur + w)), int(round(top + h)))
-                placements.append(Placement(ri, li, wi, wd.box, dst))
-                xcur += w + gap
+                placements.append(Placement(ri, li, wi, wd.box, dst, dropped))
+                xcur += w
             y_base_prev, prev_desc = base, desc
             y = base + desc
         prev_line = layout.regions[refs[-1][0]].lines[refs[-1][1]]
@@ -541,7 +597,8 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
 
 def _word_components(layout: PageLayout, p: Placement) -> list[int]:
     wd = layout.regions[p.region].lines[p.line].words[p.word]
-    return [c for g in wd.glyphs for c in g.components]
+    glyphs = wd.glyphs[:-1] if p.hyphen_dropped else wd.glyphs
+    return [c for g in glyphs for c in g.components]
 
 
 GRAPHIC_KINDS = frozenset({"image", "chart", "seal", "header_image", "footer_image"})

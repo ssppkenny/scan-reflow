@@ -543,3 +543,212 @@ def test_last_line_under_a_paragraph_is_not_a_caption():
                Region((20, h1, 1000, page.shape[0]), "image", 0.8)]
     layout, _ = analyze_page(page, regions)
     assert [r.kind for r in layout.regions if r.is_text] == ["text", "text"]
+
+
+def test_numerators_boxed_apart_rejoin_their_fractions():
+    # a line with two inline fractions; the detector boxed the row of
+    # numerators apart from the line holding the bars and denominators
+    body = [WORDS[0:6], WORDS[2:8], WORDS[4:10]]
+    page, _ = text_page(body, width=1000, height=400)
+    y = 70 + 4 * 44
+    words, _ = text_page([["result", "and", "also"]], y0=y, width=1000, height=400)
+    page = np.minimum(page, words)
+    for x in (400, 560):  # bars after the words, digits above and below
+        cv2.line(page, (x, y - 10), (x + 40, y - 10), 0, 2)
+        cv2.putText(page, "7", (x + 10, y - 16), FONT, 0.8, 0, 2, cv2.LINE_AA)
+        cv2.putText(page, "3", (x + 10, y + 16), FONT, 0.8, 0, 2, cv2.LINE_AA)
+    regions = [Region((40, 30, 980, 70 + 2 * 44 + 14), "text", 0.9),
+               Region((390, y - 40, 620, y - 15), "text", 0.6),   # numerators
+               Region((40, y - 14, 980, y + 24), "text", 0.6)]    # bars and line
+    layout, _ = analyze_page(page, regions)
+    lines = [ln for r in layout.regions for ln in r.lines if ln.box[1] > 70 + 2 * 44 + 14]
+    assert len(lines) == 1  # no separate line of numerators
+    # each fraction is one glyph: numerator, bar and denominator together
+    tall = [g for w in lines[0].words for g in w.glyphs if g.box[0] >= 390 and g.box[3] - g.box[1] > 40]
+    assert len(tall) == 2
+
+
+def test_small_mark_is_no_fraction_bar_for_a_wider_piece():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _rejoin_fraction_parts
+
+    pm = PageMetrics(char_lo=15, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=20, pitch=40)
+    # line 0: the hook and dot of a "?"; line 1 below: a word glyph and a breve
+    boxes = np.array([(100, 10, 113, 25), (103, 28, 110, 33), (20, 10, 90, 33),
+                      (60, 40, 160, 70), (200, 40, 260, 70)])
+    lines = _rejoin_fraction_parts([[0, 1, 2], [3, 4]], boxes, pm)
+    assert sorted(map(sorted, lines)) == [[0, 1, 2], [3, 4]]
+    # a real bar with its denominator takes the numerator of another line
+    boxes = np.array([(100, 50, 140, 52), (110, 55, 125, 70), (20, 50, 90, 70),
+                      (110, 30, 125, 47), (300, 30, 400, 47)])
+    lines = _rejoin_fraction_parts([[0, 1, 2], [3, 4]], boxes, pm)
+    assert sorted(map(sorted, lines)) == [[0, 1, 2, 3], [4]]
+
+
+def test_blank_page_with_a_few_specks_has_an_empty_layout():
+    from page_segmentation.textlayout import analyze_page
+
+    img = np.full((800, 600), 255, np.uint8)
+    img[100:103, 100:103] = 0
+    img[500:502, 300:304] = 0
+    layout = analyze_page(img, [])[0]
+    assert not layout.regions
+
+
+def test_word_gap_threshold_is_not_moved_by_one_stray_gap():
+    from page_segmentation.textlayout import word_gap_threshold
+
+    # a full page: whole-pixel gaps at x-height 21, letters around 3 px,
+    # stretched justified spaces around 18 px, a few gaps in between
+    rng = np.random.default_rng(0)
+    px = np.concatenate([np.clip(np.round(rng.normal(3, 1, 1500)), 1, None),
+                         np.clip(np.round(rng.normal(18, 5, 380)), 8, None)])
+    gaps = px / 21.0
+    t = word_gap_threshold(gaps)
+    assert 5 / 21 < t < 11 / 21
+    for stray in range(1, 41):
+        with_stray = word_gap_threshold(np.append(gaps, stray / 21.0))
+        moved = (gaps > min(t, with_stray)) & (gaps <= max(t, with_stray))
+        assert moved.sum() <= 0.01 * len(gaps)
+
+
+def _pieces(*sizes):
+    from page_segmentation.textlayout import Glyph
+
+    return [[Glyph((0, 0, 1, 1), [0])] * n for n in sizes]
+
+
+@pytest.mark.parametrize("sizes,gaps,expected", [
+    # "был о б я з а т е л ь н о": one spaced word among ordinary ones
+    ((3, 1, 1, 1, 1, 5, 4), (20, 6, 5, 6, 21, 19), [3, 4, 5, 4]),
+    # most of the line is letter-spaced
+    ((1, 1, 1, 1, 1, 1, 1, 1), (6, 5, 6, 20, 5, 6, 5), [4, 4]),
+    # "н и ч н ы м вектором": two-stroke letters are two glyphs
+    ((1, 2, 1, 1, 2, 2, 10), (12, 10, 11, 12, 10, 94), [9, 10]),
+    # a heading: one letter-spaced word
+    ((1, 1, 1, 1, 1), (15, 14, 15, 16), [5]),
+    # ordinary words beside the wide spaces of dashes
+    ((1, 5, 4, 6, 1, 3), (33, 13, 12, 33, 32), [1, 5, 4, 6, 1, 3]),
+    # an ordinary justified line
+    ((3, 1, 5, 2, 6), (20, 21, 24, 19), [3, 1, 5, 2, 6]),
+])
+def test_letter_spaced_words_are_joined(sizes, gaps, expected):
+    from page_segmentation.textlayout import _join_letter_spaced
+
+    assert [len(w) for w in _join_letter_spaced(_pieces(*sizes), list(gaps), 0.8)] == expected
+
+
+def _hyphen_layout(mark):
+    """Two printed lines of letters (x-height 20): "aaa aaa<mark>" / "aaa aaa"."""
+    from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word
+
+    n = iter(range(1000))
+
+    def word(x, base, extra=None):
+        gl = [Glyph((x + 18 * k, base - 20, x + 18 * k + 15, base), [next(n)]) for k in range(3)]
+        if extra:
+            dx0, dy0, dx1, dy1 = extra
+            gl.append(Glyph((x + 51 + dx0, base + dy0, x + 51 + dx1, base + dy1), [next(n)]))
+        return Word((x, min(g.box[1] for g in gl), gl[-1].box[2], max(g.box[3] for g in gl)), gl)
+
+    def line(base, extra):
+        ws = [word(100, base), word(170, base, extra)]
+        return Line((100, base - 20, ws[-1].box[2], base), (0.0, float(base)), 20.0, ws)
+
+    lines = [line(100, mark), line(140, None)]
+    return PageLayout(400, 200, [RegionLayout((100, 80, 240, 140), "text", 1.0, True, lines, 40.0)])
+
+
+HYPHEN = (3, -12, 11, -8)
+
+
+def test_word_broken_at_a_line_end_is_joined_without_its_hyphen():
+    from page_segmentation.reflow import _word_components
+
+    layout = _hyphen_layout(HYPHEN)
+    res = reflow(layout, 1000)
+    a, b = res.placements[1], res.placements[2]
+    assert a.hyphen_dropped and not b.hyphen_dropped
+    assert len(_word_components(layout, a)) == 3
+    assert b.dst[0] - a.dst[2] == 3  # a letter gap, not a word space
+    assert a.dst[3] == b.dst[3]  # one baseline
+    # every word is still placed once, in order
+    assert [(p.line, p.word) for p in res.placements] == [(0, 0), (0, 1), (1, 0), (1, 1)]
+
+
+def test_joined_word_breaks_again_at_its_hyphen_when_it_does_not_fit():
+    layout = _hyphen_layout(HYPHEN)
+    res = reflow(layout, 160, margin=0, justify=False)
+    a, b = res.placements[1], res.placements[2]
+    assert not a.hyphen_dropped
+    assert b.dst[0] == 0 and b.dst[1] > a.dst[1]
+
+
+@pytest.mark.parametrize("mark", [(3, -12, 40, -9), (3, -4, 7, 0), (3, -4, 9, 0), (3, -14, 7, -5)],
+                         ids=["dash", "period", "low mark", "upright mark"])
+def test_other_marks_at_a_line_end_are_no_hyphens(mark):
+    assert not any(p.hyphen_dropped for p in reflow(_hyphen_layout(mark), 1000).placements)
+
+
+def _pm():
+    from page_segmentation.metrics import PageMetrics
+
+    return PageMetrics(char_lo=18, char_hi=44, char_h=20, letter_gap=7, word_gap_hi=50, pitch=44)
+
+
+def _block(kind, box):
+    from page_segmentation.textlayout import RegionLayout
+
+    return RegionLayout(box, kind, 1.0, False)
+
+
+def _numbers(box, rows, words=1):
+    from page_segmentation.textlayout import Line, RegionLayout, Word
+
+    line = Line(box, (0.0, float(box[3])), 20.0, [Word(box, [])] * words)
+    return RegionLayout(box, "text", 1.0, True, [line] * rows)
+
+
+def test_two_boxes_of_one_drawing_become_one():
+    from page_segmentation.textlayout import _unite_blocks
+
+    out = [_block("image", (180, 250, 1500, 1650)), _numbers((600, 500, 1500, 900), 6, words=8),
+           _block("image", (50, 80, 1490, 1840))]
+    _unite_blocks(out, _pm())
+    assert [(r.kind, r.box) for r in out] == [("image", (50, 80, 1500, 1840)), ("text", (600, 500, 1500, 900))]
+
+
+def test_long_division_becomes_one_block():
+    from page_segmentation.textlayout import _unite_blocks
+
+    out = [_numbers((262, 1136, 1530, 1540), 8, words=10), _numbers((416, 1654, 486, 1695), 1),
+           _block("image", (433, 1751, 505, 1800)), _numbers((442, 1707, 528, 1933), 5),
+           _block("image", (456, 1848, 527, 1897))]
+    _unite_blocks(out, _pm())
+    assert [r.box for r in out] == [(262, 1136, 1530, 1540), (416, 1654, 528, 1933)]
+
+
+def test_label_inside_a_drawing_stays_text():
+    from page_segmentation.textlayout import _unite_blocks
+
+    out = [_block("image", (0, 0, 900, 900)), _numbers((100, 100, 160, 130), 1)]
+    _unite_blocks(out, _pm())
+    assert len(out) == 2
+
+
+def test_root_sign_is_not_separated_from_its_bar():
+    from page_segmentation.textlayout import _clear_gaps
+
+    # root sign, digit, bar, digit: ordered by their middles
+    gb = np.array([[1677, 1252, 1703, 1292], [1721, 1260, 1738, 1287],
+                   [1704, 1254, 1756, 1258], [1739, 1262, 1757, 1287]])
+    assert _clear_gaps(gb).max() <= 1
+
+
+def test_glyph_box_covers_every_piece_joined_to_it():
+    from page_segmentation.textlayout import _line_glyphs, _union
+
+    # 2*144 under a bar, with a narrow "1" standing high above it
+    boxes = np.array([[507, 780, 613, 783], [520, 790, 536, 816], [560, 790, 576, 816], [555, 746, 565, 771]])
+    for g in _line_glyphs([0, 1, 2, 3], boxes, accent_limit=6.0, char_lo=18):
+        assert tuple(g.box) == tuple(_union(boxes[g.components]))

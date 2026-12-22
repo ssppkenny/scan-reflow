@@ -256,34 +256,39 @@ def word_gap_threshold(rel_gaps) -> float:
     """Word-gap threshold in x-height units from pooled glyph gaps.
 
     `rel_gaps` are gaps between neighbouring glyphs of each line divided
-    by that line's x-height (so different fonts can be pooled). The split
-    is Otsu's threshold of log(1 + gap): the log compresses the long tail
-    of stretched justified spaces, the 1 + keeps near-zero letter gaps
-    from forming a tail of their own. Non-positive gaps (touching or
-    kerned letters) are letter gaps. The split is then moved to the middle
-    of the widest empty stretch between the two cluster medians (Otsu sits
-    near one edge when stretched spaces spread the word cluster). NaN with
-    fewer than two positive gaps.
+    by that line's x-height (so different fonts can be pooled). Otsu's
+    threshold of log(1 + gap) separates the two groups: the log compresses
+    the long tail of stretched justified spaces, the 1 + keeps near-zero
+    letter gaps from forming a tail of their own. Non-positive gaps
+    (touching or kerned letters) are letter gaps. Otsu's threshold sits
+    inside the word group, the more spread out of the two, so the boundary
+    is the sparsest place between the typical (median) letter gap and it:
+    the minimum of a Gaussian kernel density with Silverman's bandwidth.
+    (The widest empty stretch between the groups is no substitute: on a
+    full page no stretch is really empty, and one stray mark moved it.)
+    NaN with fewer than two positive gaps.
     """
     g = np.asarray(rel_gaps, dtype=np.float64)
     g = g[g > 0]
     if len(g) < 2:
         return float("nan")
-    t = otsu_threshold(np.log1p(g))
+    v = np.log1p(g)
+    t = otsu_threshold(v)
     if not np.isfinite(t):
         return float("nan")
-    t = float(np.expm1(t))
-    # Otsu lands near the edge of the gap between the clusters when one of
-    # them is spread out (stretched justified spaces); the boundary is the
-    # middle of the widest empty stretch between the two cluster medians
-    letters, words = g[g <= t], g[g > t]
-    if len(letters) and len(words):
-        lo, hi = float(np.median(letters)), float(np.median(words))
-        v = np.sort(g[(g >= lo) & (g <= hi)])
-        if len(v) >= 2:
-            k = int(np.argmax(np.diff(v)))
-            t = float((v[k] + v[k + 1]) / 2)
-    return t
+
+    def bandwidth(x):  # Silverman's rule
+        iqr = float(np.subtract(*np.percentile(x, [75, 25]))) / 1.349
+        sd = float(x.std())
+        return 0.9 * (min(sd, iqr) if iqr > 0 else sd) * len(x) ** -0.2
+
+    letters, words = v[v <= t], v[v > t]
+    h = max(bandwidth(letters), bandwidth(words))
+    if h > 0:
+        x = np.linspace(float(np.median(letters)), t, 200)
+        density = np.exp(-0.5 * ((x[:, None] - v[None]) / h) ** 2).sum(axis=1)
+        t = float(x[int(np.argmin(density))])
+    return float(np.expm1(t))
 
 
 # --------------------------------------------------------------------------
@@ -622,6 +627,35 @@ def _word_row(g, boxes, pm: PageMetrics) -> bool:
     return len(letters) >= 2 and _multiword_rows(letters, pm)
 
 
+def _join_fractions_across_regions(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
+    """Pieces of an inline fraction go to the region of its bar.
+
+    The detector can box a row of numerators apart from the line holding
+    the bars and denominators (several fractions in one line). A fraction
+    bar (wider than tall, thinner than a letter) of a text region with
+    pieces stacked directly above and below it, inside its width, within
+    one letter height (as in _bind_fractions), takes those pieces from
+    other regions, or from none, so that the fraction is bound in one line.
+    """
+    owner = owner.copy()
+    w = boxes[:, 2] - boxes[:, 0]
+    h = boxes[:, 3] - boxes[:, 1]
+    text = np.array([r.is_text for r in regions] + [False], dtype=bool)
+    bars = np.nonzero((owner >= 0) & (w > h) & (h < pm.char_lo))[0]
+    for f in bars:
+        if not text[owner[f]]:
+            continue
+        x0, y0, x1, y1 = boxes[f]
+        inside = (boxes[:, 0] >= x0) & (boxes[:, 2] <= x1)
+        above = inside & (y0 - boxes[:, 3] >= 0) & (y0 - boxes[:, 3] <= pm.char_h)
+        below = inside & (boxes[:, 1] - y1 >= 0) & (boxes[:, 1] - y1 <= pm.char_h)
+        if not (above.any() and below.any()):
+            continue
+        other = (above | below) & (owner != owner[f]) & ((owner < 0) | text[np.maximum(owner, 0)])
+        owner[other] = owner[f]
+    return owner
+
+
 def _odd(v: float) -> int:
     return max(1, int(round(v))) | 1
 
@@ -808,16 +842,26 @@ def _bind_fractions(members: dict, bb: dict, boxes: np.ndarray, rm: PageMetrics)
             if not (w > h and h < rm.char_lo):
                 continue
             stacked = []
-            for o, ob in bb.items():
+            for o in list(bb):
                 if o == b or o not in members:
                     continue
+                # the real ink, not the blob smeared by the word gap
+                ob = _union(boxes[members[o]])
                 if ob[0] < x0 or ob[2] > x1:
                     continue  # not inside the bar's width
                 above = 0 <= y0 - ob[3] <= rm.char_h
                 below = 0 <= ob[1] - y1 <= rm.char_h
                 if above or below:
                     stacked.append((o, above))
-            if any(a for _, a in stacked) and any(not a for _, a in stacked):
+            # the other side may be in the bar's own blob (the denominator
+            # smeared into the line that holds the bar)
+            own = [c for c in members[b] if c != f
+                   and min(boxes[c][2], x1) - max(boxes[c][0], x0) >= 0.5 * (boxes[c][2] - boxes[c][0])]
+            own_above = any(0 <= y0 - boxes[c][3] <= rm.char_h for c in own)
+            own_below = any(0 <= boxes[c][1] - y1 <= rm.char_h for c in own)
+            has_above = own_above or any(a for _, a in stacked)
+            has_below = own_below or any(not a for _, a in stacked)
+            if stacked and has_above and has_below:
                 for o, _ in stacked:
                     members[b].extend(members.pop(o))
                     bb[b] = _union([bb[b], bb[o]])
@@ -826,8 +870,11 @@ def _bind_fractions(members: dict, bb: dict, boxes: np.ndarray, rm: PageMetrics)
 def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMetrics) -> list[list[int]]:
     """Merge a line lying entirely within the width of a fraction bar of
     another line, directly above or below the bar (within one letter
-    height), into that line. A bar is a flat component (wider than tall,
-    thinner than a letter)."""
+    height), into that line. A bar is a flat component (at least a letter
+    wide, thinner than a letter). A line of numerators of several fractions
+    gives each bar the pieces within its width, when the bar's own line
+    holds the other part of the fraction."""
+    moved: set[int] = set()  # a piece joins a bar's line once (no ping-pong)
     changed = True
     while changed and len(lines) > 1:
         changed = False
@@ -835,7 +882,8 @@ def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMe
         for i, comps in enumerate(lines):
             for f in comps:
                 x0, y0, x1, y1 = (int(v) for v in boxes[f])
-                if not (x1 - x0 > y1 - y0 and y1 - y0 < rm.char_lo):
+                # at least a letter wide: the breve of a "й" is flat too
+                if not (x1 - x0 >= rm.char_h and y1 - y0 < rm.char_lo):
                     continue
                 for j, ob in enumerate(lb):
                     if j == i or ob[0] < x0 or ob[2] > x1:
@@ -843,6 +891,53 @@ def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMe
                     if 0 <= y0 - ob[3] <= rm.char_h or 0 <= ob[1] - y1 <= rm.char_h:
                         lines[i] = lines[i] + lines[j]
                         del lines[j]
+                        changed = True
+                        break
+                if changed:
+                    break
+                # a line of several numerators (or denominators) spans more
+                # than one bar: its pieces within this bar's width, directly
+                # on the side opposite to the bar's own denominator (or
+                # numerator), join the bar's line
+                def within(c):  # over or under the bar by half its own width at least
+                    w = boxes[c][2] - boxes[c][0]
+                    ov = min(boxes[c][2], x1) - max(boxes[c][0], x0)
+                    return ov >= 0.5 * w
+
+                def spanned(c):  # no wider than the bar: a fraction bar spans its
+                    # numerator; a breve or dot does not span the word glyph
+                    # of the line above
+                    return boxes[c][2] - boxes[c][0] <= x1 - x0
+
+                inside = [c for c in comps if c != f and within(c)]
+                has_above = any(0 <= y0 - boxes[c][3] <= rm.char_h for c in inside)
+                has_below = any(0 <= boxes[c][1] - y1 <= rm.char_h for c in inside)
+                if has_above == has_below:
+                    continue
+                for j, other in enumerate(lines):
+                    if j == i:
+                        continue
+                    take = [c for c in other if within(c) and spanned(c) and c not in moved
+                            and (0 <= y0 - boxes[c][3] <= rm.char_h if has_below
+                                 else 0 <= boxes[c][1] - y1 <= rm.char_h)]
+                    if take:
+                        # a numerator stands apart in its line; a piece of
+                        # a word of the line above (over a broken letter
+                        # top taken for a bar) has letters right beside it
+                        tb_ = _union(boxes[take])
+                        beside = [c for c in other if c not in take
+                                  and min(boxes[c][3], tb_[3]) > max(boxes[c][1], tb_[1])
+                                  and max(boxes[c][0] - tb_[2], tb_[0] - boxes[c][2]) <= rm.letter_gap]
+                        if beside:
+                            continue
+                    if take:
+                        moved.update(take)
+                        lines[i] = lines[i] + take
+                        rest = [c for c in other if c not in take]
+                        if rest:
+                            lines[j] = rest
+                        else:
+                            del lines[j]
                         changed = True
                         break
                 if changed:
@@ -1015,6 +1110,10 @@ def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarra
             continue
         lines[t] = lines[t] + members[b]
 
+    # 5b. a fraction bar thinner than a letter is a mark: it has reached its
+    # line only now, and its numerator may still be a line of its own
+    lines = _rejoin_fraction_parts(lines, boxes, rm)
+
     # 6. A line needs a letter. Splitting or closure can leave a line of
     # marks only (a speck at the margin): give it the treatment of marks.
     lettered = [c for c in lines if (hs[c] >= rm.char_lo).any()]
@@ -1138,7 +1237,27 @@ def _line_glyphs(comps: list[int], boxes: np.ndarray, accent_limit: float,
     groups: dict[int, list[int]] = {}
     for i, c in enumerate(comps):
         groups.setdefault(uf.find(i), []).append(c)
-    glyphs = [Glyph(_union(boxes[g]), sorted(g)) for g in groups.values()]
+    # a smaller piece within another glyph's horizontal span (a speck
+    # between the strokes of a "й" whose breve joined them, dust under a
+    # letter) belongs to that glyph: on its own it would sort before the
+    # wider glyph and open a false word gap
+    gl = [list(g) for g in groups.values()]
+    gb = [_union(boxes[g]) for g in gl]
+    order = sorted(range(len(gl)), key=lambda i: -(gb[i][2] - gb[i][0]) * (gb[i][3] - gb[i][1]))
+    merged = [False] * len(gl)
+    for i in order:
+        if merged[i]:
+            continue
+        for j in range(len(gl)):
+            if j == i or merged[j]:
+                continue
+            smaller = (gb[j][2] - gb[j][0] < gb[i][2] - gb[i][0]
+                       and gb[j][3] - gb[j][1] < gb[i][3] - gb[i][1])
+            if gb[i][0] <= gb[j][0] and gb[j][2] <= gb[i][2] and smaller:
+                gl[i] += gl[j]
+                gb[i] = _union([gb[i], gb[j]])  # the box is what gets cut from the page
+                merged[j] = True
+    glyphs = [Glyph(gb[i], sorted(gl[i])) for i in range(len(gl)) if not merged[i]]
     glyphs.sort(key=lambda g: (g.box[0] + g.box[2]) / 2)
     return glyphs
 
@@ -1614,11 +1733,16 @@ def _absorb_inline_blocks(regions, owner, ink_labels, boxes, pm: PageMetrics):
     from page_segmentation.reflow import GRAPHIC_KINDS
 
     is_text = np.array([r.is_text for r in regions], dtype=bool)
-    # a block two or more line pitches tall (a picture, a table, a
-    # multi-line display formula) cannot sit inside one text line
-    graphic = np.array([r.kind in GRAPHIC_KINDS
-                        or (pm.pitch > 0 and r.box[3] - r.box[1] >= 2 * pm.pitch)
-                        for r in regions], dtype=bool)
+    # a block holding three rows (a picture, a table, a multi-line display
+    # formula) cannot sit inside one text line; a fraction holds two. The
+    # ink counts, not the detector's box, which has a margin around it.
+    def rows3(i):
+        ink = boxes[owner == i]
+        if pm.pitch <= 0 or not len(ink):
+            return False
+        return ink[:, 3].max() - ink[:, 1].min() >= 2 * pm.pitch + pm.char_lo
+
+    graphic = np.array([r.kind in GRAPHIC_KINDS or rows3(i) for i, r in enumerate(regions)], dtype=bool)
     if not is_text.any() or is_text.all():
         return regions, owner
     hs = boxes[:, 3] - boxes[:, 1]
@@ -1976,6 +2100,18 @@ def _page_geometry(labels, boxes, ids, pm: PageMetrics) -> _LineGeometry:
     return _LineGeometry(pm.pitch, float(np.median(hh)) if len(hh) else pm.char_hi)
 
 
+def _clear_gaps(gb: np.ndarray) -> np.ndarray:
+    """Width of the empty strip before each glyph but the first: from the
+    right end of everything before it to the left end of everything from it
+    on. The glyphs are ordered by their middles, so the bar of a root or
+    fraction comes after the first digits under it; the strip between the
+    root sign and its bar is what separates them, not the one before the
+    digit."""
+    right = np.maximum.accumulate(gb[:, 2])
+    left = np.minimum.accumulate(gb[::-1, 0])[::-1]
+    return (left[1:] - right[:-1]).astype(np.float64)
+
+
 def _inside_column(lines_tmp, fence: float, pm: PageMetrics | None = None):
     """Keep each line inside its region's column.
 
@@ -2002,8 +2138,7 @@ def _inside_column(lines_tmp, fence: float, pm: PageMetrics | None = None):
     def piece(idx, base, xh):
         g2 = [glyphs[i] for i in idx]
         b2 = gb[idx]
-        right_acc = np.maximum.accumulate(b2[:, 2])
-        return (g2, b2, base, xh, (b2[1:, 0] - right_acc[:-1]).astype(np.float64))
+        return (g2, b2, base, xh, _clear_gaps(b2))
 
     for glyphs, gb, base, xh, gaps in lines_tmp:
         inside = (gb[:, 2] >= left - fence) & (gb[:, 0] <= right + fence)
@@ -2069,17 +2204,25 @@ def _spaced_gap_fence(lines_words_gaps) -> float:
 
 
 def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: float) -> list[list[Glyph]]:
-    """Join words separated by letter-spacing gaps: runs of at least two
-    consecutive gaps below `fence` times the line's median word gap (see
-    :func:`_spaced_gap_fence`)."""
-    if len(gaps) < 3 or fence <= 0:
+    """Join the letters of letter-spaced words (Russian "разрядка").
+
+    Otsu splits the line's own gaps into letter spaces and word spaces (a
+    whole line can be letter-spaced, so its median gap may be either).
+    Letter spaces are gaps below `fence` times the typical word space (see
+    :func:`_spaced_gap_fence`). A run of two or more of them joins when
+    at least half of its pieces are single glyphs (a letter such as "ы" is
+    two): words of ordinary text beside the wide spaces of a dash stay apart. A line of nothing but
+    single glyphs without wider spaces is one letter-spaced word."""
+    if len(gaps) < 2 or fence <= 0:
         return words
-    med = float(np.median(gaps))
-    small = [g < fence * med for g in gaps]
-    # the line median is a word space only when normal spaces are the
-    # majority of the line's gaps (a short line can be mostly "small" gaps)
-    if 2 * sum(small) >= len(gaps):
-        return words
+    g = np.asarray(gaps, dtype=np.float64)
+    t = otsu_threshold(np.log(g)) if (g > 0).all() else float("nan")
+    small = np.zeros(len(g), dtype=bool)
+    if np.isfinite(t):
+        space = float(np.median(g[np.log(g) > t]))
+        small = (np.log(g) <= t) & (g < fence * space)
+    if not small.any():
+        small[:] = all(len(w) == 1 for w in words)
     # a spaced word has at least three pieces: its small gaps come in runs
     # of two or more; a single small gap is just a tight word space
     join = [False] * len(gaps)
@@ -2089,7 +2232,8 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
             j = i
             while j + 1 < len(gaps) and small[j + 1]:
                 j += 1
-            if j > i:
+            pieces = words[i:j + 2]
+            if j > i and 2 * sum(len(w) == 1 for w in pieces) >= len(pieces):
                 for k in range(i, j + 1):
                     join[k] = True
             i = j + 1
@@ -2644,6 +2788,68 @@ def _page_pitch_from_regions(pm: PageMetrics, regions, owner, boxes, labels) -> 
     return replace(pm, pitch=pitch, char_hi=max(pm.char_hi, pitch))
 
 
+def _unite_blocks(out: list, pm: PageMetrics) -> None:
+    """Blocks that are pieces of one thing become one block (in place).
+
+    A block is shown as an image of its box, so ink in two boxes is shown
+    twice and a drawing in two boxes is cut. Two blocks are one when their
+    boxes share at least half of the smaller one.
+
+    A sum or a long division comes as formula blocks, strips (a rule with
+    its marks: a "picture" lower than two lines) and short text, one number
+    to a line. A formula or strip also takes the short text it shares half
+    a box with; the column begun this way goes on with the pieces above and
+    below that are nearer than a letter's height. Text beside or inside a
+    real picture stays text.
+    """
+    def setting(r):  # a formula or a strip, not a drawing
+        return r.kind == "formula" or (not r.is_text and r.box[3] - r.box[1] <= pm.pitch + pm.char_hi)
+
+    def short(r):
+        return r.is_text and all(len(ln.words) == 1 for ln in r.lines)
+
+    def shared(a, b):
+        ix = min(a[2], b[2]) - max(a[0], b[0])
+        iy = min(a[3], b[3]) - max(a[1], b[1])
+        small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+        return ix > 0 and iy > 0 and 2 * ix * iy >= small
+
+    def follows(a, b):
+        return min(a[2], b[2]) > max(a[0], b[0]) and max(a[1] - b[3], b[1] - a[3]) < pm.char_h
+
+    columns: list = []  # blocks begun as a column of numbers
+
+    def is_column(r):
+        return any(r is c for c in columns)
+
+    def one(a, b):
+        if not a.is_text and not b.is_text and shared(a.box, b.box):
+            return True
+        for x, y in ((a, b), (b, a)):
+            if short(y) and (setting(x) or is_column(x)) and shared(x.box, y.box):
+                return True
+            if is_column(x) and (short(y) or setting(y) or is_column(y)) and follows(x.box, y.box):
+                return True
+        return False
+
+    i = 0
+    while i < len(out):
+        j = next((j for j in range(len(out)) if j != i and one(out[i], out[j])), None)
+        if j is None:
+            i += 1
+            continue
+        a, b = out[i], out[j]
+        size = [0 if r.is_text else (r.box[2] - r.box[0]) * (r.box[3] - r.box[1]) for r in (a, b)]
+        big = a if size[0] >= size[1] else b
+        column = a.is_text or b.is_text or is_column(a) or is_column(b)
+        new = RegionLayout(_union([a.box, b.box]), "formula" if column else big.kind, big.score, False)
+        if column:
+            columns.append(new)
+        out[min(i, j)] = new
+        del out[max(i, j)]
+        i = 0  # the grown block may reach others
+
+
 def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, np.ndarray]:
     """Build the :class:`PageLayout` of a (straightened) page.
 
@@ -2726,6 +2932,8 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
     for r, ids in zip(extra, extra_members):
         owner[ids] = len(regions)
         regions.append(r)
+    if not regions:  # a blank page: only specks
+        return PageLayout(w, h, []), labels
     regions, owner = _split_at_gutters(regions, owner, boxes, pm)
     regions, owner = _merge_regions_sharing_lines(regions, owner, labels, boxes, pm)
     regions, owner = _absorb_inline_blocks(regions, owner, labels, boxes, pm)
@@ -2738,6 +2946,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
         regions = [regions[i] for i in keep]
     regions = _shrink_pictures(regions, owner, boxes, pm, (w, h))
     regions, owner = _extract_picture_captions(regions, owner, boxes, pm)
+    owner = _join_fractions_across_regions(regions, owner, boxes, pm)
     page_geo = _page_geometry(labels, boxes, basis[pm.is_char(hs[basis])], pm)
 
     staged = []  # (region, [(glyphs, gb, is_char, base, xh, gaps)], geo)
@@ -2763,7 +2972,12 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
         # range (a smaller caption or footnote, a larger heading). Otherwise
         # the page's statistics, measured on far more letters, are better.
         rm = pm
-        if 2 * int(pm.is_char(hs[comp_ids]).sum()) < len(comp_ids):
+        # Marks under half the typical letter height do not vote: the dots of
+        # a contents line outnumber its letters.
+        sized = comp_ids[hs[comp_ids] >= pm.char_h / 2]
+        if len(sized) == 0:
+            sized = comp_ids
+        if 2 * int(pm.is_char(hs[sized]).sum()) < len(sized):
             own = _measure(comp_ids, boxes, labels)
             if own is not None and np.isfinite(own.letter_gap) and own.char_lo > 0:
                 rm = own
@@ -2796,9 +3010,12 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
             base = _fit_baseline(core, is_char)
             # a line of letters has an x-height of a letter at least (a line
             # mixed with formula pieces can fool the estimate)
-            xh = max(_x_height(core, is_char, base), rm.char_lo if is_char.any() else 1.0, 1.0)
-            right = np.maximum.accumulate(gb[:, 2])
-            gaps = (gb[1:, 0] - right[:-1]).astype(np.float64)
+            # marks under half the typical letter height are no letters (the
+            # dots of a contents line can outnumber its letters)
+            tall = is_char & (core[:, 3] - core[:, 1] >= rm.char_h / 2)
+            xh = max(_x_height(core, tall if tall.any() else is_char, base),
+                     rm.char_lo if is_char.any() else 1.0, 1.0)
+            gaps = _clear_gaps(gb)
             all_rel.extend((gaps / xh).tolist())
             lines_tmp.append((glyphs, gb, base, xh, gaps))
         if lines_tmp:
@@ -2854,9 +3071,15 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
         if not lines:
             continue
         cxr = (r.box[0] + r.box[2]) / 2
-        lines.sort(key=lambda ln: ln.baseline_at(cxr))
+
+        def height_at(ln):
+            # a baseline holds within its own line only: that of a short line
+            # ("далее." and a footnote mark) can be steep
+            return ln.baseline_at(min(max(cxr, ln.box[0]), ln.box[2]))
+
+        lines.sort(key=height_at)
         rbox = _union([ln.box for ln in lines])
-        bl = [ln.baseline_at(cxr) for ln in lines]
+        bl = [height_at(ln) for ln in lines]
         pitch = float(np.median(np.diff(bl))) if len(bl) >= 2 else geo.pitch
         out.append(RegionLayout(rbox, r.kind, r.score, True, lines, pitch))
 
@@ -2870,5 +3093,6 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
     _merge_nested_text(out)  # after captions: a caption inside a box stays one
     _infer_display_lines(out, pm)
     _split_verse_runs(out, pm)
+    _unite_blocks(out, pm)
     order = _order_with_captions(out)
     return PageLayout(w, h, [out[i] for i in order]), labels

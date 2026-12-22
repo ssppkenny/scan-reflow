@@ -265,3 +265,56 @@ against brute force.
     reading-order (PRImA breakpoint) and split/merge counts, then fix the
     fraction class (pieces stacked within a line height join their line
     across regions).
+    2026-12-22: stack rule = fraction bar (rule >= a letter wide with ink
+    above and below whose words fit within its span); tight rule only on
+    one source line or with blocks. Archimedes 150 -> 311/337 pages keep
+    their neighbours, dvurog 477 -> 487/497. Fixes found with it: a speck
+    inside/under a glyph no longer opens a word gap ("мо й"); fractions
+    whose numerators were boxed or lined apart rejoin the bar's line
+    (_join_fractions_across_regions, _bind_fractions with real ink boxes
+    and the bar's own blob, piece-wise _rejoin_fraction_parts with a
+    no-ping-pong set and a "numerator stands apart" guard). To verify
+    next: check-lost on archimedes, check-neighbours on dvurog and
+    check-epub after the last guard (dvurog check-lost: 443).
+
+Step 37, 2026-12-22 (later): re-runs on one worker. check-lost archimedes 291/337 (as before
+the fraction work), check-neighbours dvurog 487/497 (23 torn), check-epub dvurog 308/497
+(was 311). Regressions 113 and 288: `_rejoin_fraction_parts` took breves, dots of "?" and
+comma pieces for fraction bars and pulled a word glyph of the neighbouring line into their
+line, merging two lines. Fix: a numerator/denominator is no wider than its bar. Archimedes
+fraction pages 54, 56, 84, 241, 296, 318 still clean. New `pixi run check-all` with baselines
+in reports/baselines/<book>/ (archimedes lost, dvurog epub saved from these runs, pre-fix).
+
+Step 37, 2026-12-22 (afternoon): `check-all` now passes `--fresh` to check-epub (its OCR cache
+is keyed by page only and had returned results of older code). Blank pages (archimedes 3, 154,
+334) no longer crash `analyze_page`; check-lost flags them once. Fraction rule: the width limit
+applies only to the pieces moved, not to the bar's own half (it had turned every letter of
+archimedes 227 into a word).
+Word spacing: `word_gap_threshold` takes the sparsest place (kernel density) between the median
+letter gap and Otsu's threshold. The widest empty stretch, used before, jumped on about 65 of 818
+pages (one stray gap was enough). With it: `_join_letter_spaced` splits each line's own gaps and
+joins runs of single letters; marks under half the letter height do not set x-height or font (dot
+leaders, archimedes 330); lines are ordered by the baseline within their own width (dvurog 80).
+check-neighbours also counts word splits and merges (Shafait 2008) against quartiles of the ink's
+own gaps: 404 splits on 227 with the old boundary, where torn pairs showed 2.
+
+Next, in this order:
+38. (done 2026-12-22) Line-end hyphens: join the halves without the hyphen, break there again when they
+    do not fit. Known: real hyphens at a line end are lost ("что-то" -> "чтото"), hyphens whose ink
+    touches the letter are missed (2 of 511 sampled); both wait for step 40.
+39. (done 2026-12-22: torn 65 -> 15 archimedes, 24 -> 10 dvurog) Torn ink: `_clear_gaps` (a root sign and its bar are one word),
+    `_unite_blocks` (two boxes of one drawing, a long division in pieces). Left: single cases, mostly a
+    caption beside text (dvurog 373), tight lines (archimedes 246), a numerator read as its own line
+    (dvurog 386), a missing digit in 1/7 and 3/7 (dvurog 153).
+39b. (in the project, full check running) Fractions: a glyph's box covers every piece joined to it (numerators
+    were cut off: 17/12 without 17); `_rejoin_fraction_parts` runs again once thin bars have reached their
+    line (dy/dx, dvurog 386), a bar is at least a letter wide; a fraction taller than two pitches is still
+    inline (archimedes 270). check-lost now requires the ink to lie inside the box cut from the page:
+    its earlier totals were too low.
+39c. Checks at phone width (half the page): the book is read on a phone in portrait, held in one hand.
+40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
+    break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
+41. Reading-order breaks (Clausner 2013).
+42. Relations of fractions and superscripts (Zanibbi 2013).
+check-epub to improve: a page whose last words also occur further on is aligned too far and reports
+false lost text (dvurog 394, 248, 153).

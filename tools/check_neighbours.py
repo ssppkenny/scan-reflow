@@ -19,15 +19,26 @@ Checks, per pair of components that the reflow placed in different units
   fraction and its bar, a letter and its accent, a label touching its
   picture, two parts of one drawing). Their output gap, measured back in
   page pixels, must stay within T_d2. Otherwise the pair was torn apart.
-- stacked: a rule (thinner than a letter, at least as wide as its partner:
-  a fraction bar) over or under another piece, overlapping by half the
-  narrower width, with d < (v1 + v2) / 2 (nearer the character gap than
-  the line gap): the same rule.
-  Two letters of different source lines (a descender touching a capital
-  below in tight leading) are exempt: lines re-wrap; across lines only a
-  piece smaller than a letter in height (bar, dot, accent) binds.
+- stacked: a fraction bar (a rule thinner than a letter, at least a letter
+  wide, with ink right above and right below it whose words fit within its
+  span: numerator and denominator, not a word of the line above a root's
+  bar) and a piece over or under
+  it, overlapping by half the narrower width, with d < (v1 + v2) / 2
+  (nearer the character gap than the line gap): the same rule.
+  Across two text lines only a fraction bar binds: a descender touching a
+  capital or an accent of the line below (tight leading) is not bound,
+  lines re-wrap.
 - overlap: two units whose source boxes did not overlap must not overlap
   in the output (things far apart that became one).
+- split / merge, counted apart (Shafait, Keysers, Breuel, TPAMI 2008: one
+  score for both hides one behind the other): the gaps between
+  neighbouring pieces of ink in a row, in letter heights, fall into letter
+  gaps and word gaps (Otsu on log gaps, straight from the components, not
+  the layout's own threshold). A split is a word boundary placed at a gap
+  within the lower three quarters of the letter gaps; a merge is a word
+  holding a gap within the upper three quarters of the word gaps. Gaps in between are
+  doubtful and not counted. Letter-spaced words (most of their gaps are
+  word gaps) are no merges.
 
 A page fails on any violation; the report lists the worst pairs with
 crops of the source and of the output.
@@ -127,6 +138,55 @@ def kise_units(d):
             td2 = i + (f[i] - target) / max(f[i] - f[i + 1], 1e-9)
             break
     return v1, v2, v1, td2
+
+
+def ink_gaps(boxes, text, line_id):
+    """Upper quartile of the letter gaps and lower quartile of the word gaps
+    of the page's text ink, in letter heights; None when the gaps do not form two groups."""
+    import numpy as np
+    from page_segmentation.metrics import otsu_threshold, row_neighbour_gaps
+
+    rel = []
+    for l in np.unique(line_id[text]):
+        b = boxes[text & (line_id == l)]
+        h = float(np.median(b[:, 3] - b[:, 1]))
+        b = b[b[:, 3] - b[:, 1] >= h / 2]  # majority size: no dots, commas
+        g = row_neighbour_gaps(b)
+        rel.append(g[g > 0] / h)
+    rel = np.concatenate(rel) if rel else np.empty(0)
+    t = otsu_threshold(np.log(rel)) if len(rel) >= 4 else float("nan")
+    if not np.isfinite(t):
+        return None
+    low = rel <= np.exp(t)
+    return float(np.percentile(rel[low], 75)), float(np.percentile(rel[~low], 25))
+
+
+def word_errors(layout, boxes, typical, skip_kinds):
+    """(splits, merges) of the layout's words against the ink's own gaps."""
+    import numpy as np
+
+    letter, word = typical
+    splits, merges = [], []
+    for r in layout.regions:
+        if r.kind in skip_kinds:
+            continue
+        for ln in r.lines:
+            comps = [c for wd in ln.words for g in wd.glyphs for c in g.components]
+            h = float(np.median(boxes[comps, 3] - boxes[comps, 1]))
+            for a, b in zip(ln.words, ln.words[1:]):
+                gap = (b.box[0] - a.box[2]) / h
+                if gap <= letter:
+                    splits.append({"gap": round(gap, 2), "box": [int(v) for v in (
+                        a.box[0], min(a.box[1], b.box[1]), b.box[2], max(a.box[3], b.box[3]))]})
+            for wd in ln.words:
+                gb = np.array([g.box for g in wd.glyphs], dtype=np.float64)
+                if len(gb) < 2:
+                    continue
+                gaps = (gb[1:, 0] - np.maximum.accumulate(gb[:, 2])[:-1]) / h
+                wide = gaps >= word
+                if wide.any() and 2 * int(wide.sum()) <= len(gaps):
+                    merges.append({"gap": round(float(gaps.max()), 2), "box": [int(v) for v in wd.box]})
+    return splits, merges
 
 
 def check_page(book: str, i: int) -> dict:
@@ -230,19 +290,36 @@ def check_page(book: str, i: int) -> dict:
     # bar over its digits); a period or a superscript over the next line's
     # letter is narrower than that letter, and an accent sits on its own
     # letter (same word: same unit)
+    # A fraction bar is a rule (thinner than a letter, at least a letter
+    # wide) with ink both above and below it (numerator and denominator):
+    # a footnote rule has text on one side only, a breve or a comma is
+    # narrower than a letter.
     bw = boxes[:, 2] - boxes[:, 0]
-    bar_a = (bh[pa] < letter) & (bw[pa] >= bw[pb])
-    bar_b = (bh[pb] < letter) & (bw[pb] >= bw[pa])
-    stack = (bar_a | bar_b) & (ova >= 0.5 * narrow) & (d < (v1 + v2) / 2.0)
+    near = (ova >= 0.5 * narrow) & (d < (v1 + v2) / 2.0)
+    rule = (bh < letter) & (bw >= letter)
+    cya = (boxes[:, 1] + boxes[:, 3]) / 2.0
+    above = np.zeros(n, dtype=bool)
+    below = np.zeros(n, dtype=bool)
+    # the numerator and the denominator fit within the bar's span (plus a
+    # letter); a word of the line above a root's bar runs past its ends
+    usrc = np.array([p.src for p in res.placements], dtype=np.float64) \
+        if res.placements else np.zeros((0, 4))
+    ux0 = np.where(unit >= 0, usrc[np.maximum(unit, 0), 0] if len(usrc) else 0, boxes[:, 0])
+    ux1 = np.where(unit >= 0, usrc[np.maximum(unit, 0), 2] if len(usrc) else 0, boxes[:, 2])
+    for x, y in ((pa, pb), (pb, pa)):
+        fits = (ux0[y] >= boxes[x, 0] - letter) & (ux1[y] <= boxes[x, 2] + letter)
+        m = near & rule[x] & fits
+        np.logical_or.at(above, x[m & (cya[y] < cya[x])], True)
+        np.logical_or.at(below, x[m & (cya[y] > cya[x])], True)
+    bar = rule & above & below
+    stack = near & (bar[pa] | bar[pb])
     sel = ((d <= td1) | stack) & (unit[pa] >= 0) & (unit[pb] >= 0) & (unit[pa] != unit[pb]) \
         & ~furniture[pa] & ~furniture[pb]
-    # two letters of neighbouring lines touching (a descender over a capital
-    # in tight leading) are not bound: lines re-wrap. Across lines only a
-    # piece smaller than a letter in height (a fraction bar, a dot, an
-    # accent, a stroke) binds.
+    # across two text lines only a fraction bar binds: a descender touching
+    # a capital or an accent of the line below (tight leading) is not
+    # bound, lines re-wrap
     cross = (line_id[pa] >= 0) & (line_id[pb] >= 0) & (line_id[pa] != line_id[pb])
-    letters = (bh[pa] >= letter) & (bh[pb] >= letter)
-    sel &= ~(cross & letters)
+    sel &= ~(cross & ~stack)
     ta, tb, td = pa[sel], pb[sel], d[sel]
     A, B = dst[ta], dst[tb]
     z = (scale[ta] + scale[tb]) / 2.0
@@ -254,6 +331,10 @@ def check_page(book: str, i: int) -> dict:
         ({"a": int(x), "b": int(y), "gap": float(g0), "out_gap": float(g1)}
          for x, y, g0, g1 in zip(ta[bad], tb[bad], td[bad], out_gap[bad])),
         key=lambda e: -e["out_gap"])
+
+    typical = ink_gaps(boxes, line_id >= 0, line_id)
+    if typical is not None:
+        result["split"], result["merge"] = word_errors(layout, boxes, typical, FURNITURE_KINDS)
 
     # units that overlap in the output but not on the page
     pl = res.placements
@@ -348,7 +429,14 @@ def main() -> None:
     lines = ["# Neighbour check", "",
              f"{Path(args.book).name}: {len(results)} pages; {len(results) - len(bad)} keep their neighbours.",
              f"Torn tight pairs: {sum(len(r['tight']) for r in results)}; "
-             f"overlapping units: {sum(len(r['overlap']) for r in results)}.", ""]
+             f"overlapping units: {sum(len(r['overlap']) for r in results)}.",
+             f"Words split inside: {sum(len(r.get('split', [])) for r in results)}; "
+             f"words merged: {sum(len(r.get('merge', [])) for r in results)}.", ""]
+    for kind in ("split", "merge"):
+        worst = sorted((r for r in results if r.get(kind)), key=lambda r: -len(r[kind]))
+        lines.append(f"- {kind}s on {len(worst)} pages, most: "
+                     + ", ".join(f"{r['page']} ({len(r[kind])})" for r in worst[:20]))
+    lines.append("")
     for r in bad:
         if r.get("error"):
             lines.append(f"- page {r['page']}: ERROR {r['error']}")

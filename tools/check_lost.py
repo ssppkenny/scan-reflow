@@ -84,7 +84,16 @@ def check_page(book: str, i: int) -> dict:
             furniture[np.asarray(comps)] = True
     for p in res.placements:
         if p.word >= 0:
-            kept[np.asarray(rf._word_components(layout, p), dtype=np.int64)] = True
+            # a word shows the ink inside the box cut from the page: a piece
+            # that belongs to it but lies outside is not seen
+            ids = np.asarray(rf._word_components(layout, p), dtype=np.int64)
+            x0, y0, x1, y1 = p.src
+            seen = ((boxes[ids, 0] >= x0 - 1) & (boxes[ids, 1] >= y0 - 1)
+                    & (boxes[ids, 2] <= x1 + 1) & (boxes[ids, 3] <= y1 + 1))
+            kept[ids[seen]] = True
+            if p.hyphen_dropped:  # left out on purpose: the word is joined
+                wd = layout.regions[p.region].lines[p.line].words[p.word]
+                kept[np.asarray(wd.glyphs[-1].components, dtype=np.int64)] = True
         else:
             x0, y0, x1, y1 = p.src
             inside = ((boxes[:, 0] >= x0 - 1) & (boxes[:, 1] >= y0 - 1)
@@ -123,6 +132,11 @@ def check_page(book: str, i: int) -> dict:
         margin = (boxes[:, 2] <= ex0) | (boxes[:, 0] >= ex1)
     else:
         margin = np.zeros(n, dtype=bool)
+    if not layout.regions:
+        # nothing found on the page (blank, only paper texture): no letter
+        # size to tell dust from ink, so flag the page once, to be looked at
+        return {"page": i + 1, "lost": [{"box": [0, 0, w, h], "components": n, "crop": ""}],
+                "empty": True, "furniture": 0, "margin": 0}
     rest = found & ~kept & ~furniture & ~speck & ~edge
     n_margin = int((rest & margin).sum())
     lost = np.nonzero(rest & ~margin)[0]

@@ -111,3 +111,8 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   slivers), page-edge and margin ink are counted apart. Report and crops
   of lost groups in `reports/lost_check/`. Run it with check-epub after
   layout changes; compare layouts, not only verdicts.
+- All checks with baselines (2026-12-22): `pixi run check-all [--books a.djvu,b.djvu]
+  [--checks lost,neighbours,epub] [--pages ...] [--jobs 1] [--save-baseline]` runs the
+  checks one after another (default one worker: the user wants the machine quiet), keeps
+  per-page results in `reports/check_all/<book>/`, and reports only pages whose badness
+  changed against `reports/baselines/<book>/`. check-epub runs only where `<book>.epub` exists.

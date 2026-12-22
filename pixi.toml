@@ -17,6 +17,7 @@ app = "python app/main.py"
 check-epub = "python tools/check_epub.py"
 check-lost = "python tools/check_lost.py"
 check-neighbours = "python tools/check_neighbours.py"
+check-all = "python tools/check_all.py"
 # Layout model for the app (PP-DocLayout-S ONNX, Apache-2.0), checksum-verified
 get-model = "mkdir -p models/pp_doclayout_s && curl -fsSL -o models/pp_doclayout_s/pp_doclayout_s.onnx https://huggingface.co/stefanj0/PP-DocLayout-S-ONNX/resolve/main/pp_doclayout_s.onnx && echo '33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8  models/pp_doclayout_s/pp_doclayout_s.onnx' | shasum -a 256 -c"
 # Build the djvulibre-python Cython binding against the conda djvulibre
