@@ -306,11 +306,19 @@ Next, in this order:
     `_unite_blocks` (two boxes of one drawing, a long division in pieces). Left: single cases, mostly a
     caption beside text (dvurog 373), tight lines (archimedes 246), a numerator read as its own line
     (dvurog 386), a missing digit in 1/7 and 3/7 (dvurog 153).
-39b. (in the project, full check running) Fractions: a glyph's box covers every piece joined to it (numerators
+39b. (done 2026-12-22, full check clean) Fractions: a glyph's box covers every piece joined to it (numerators
     were cut off: 17/12 without 17); `_rejoin_fraction_parts` runs again once thin bars have reached their
     line (dy/dx, dvurog 386), a bar is at least a letter wide; a fraction taller than two pitches is still
     inline (archimedes 270). check-lost now requires the ink to lie inside the box cut from the page:
     its earlier totals were too low.
+39d. (done, baseline saved 2026-12-22) Missed drawings: ink too tall for its text region (three rows
+    or more, no frame) makes the page be analysed again with a picture there (`_missed_drawings`). Line
+    ends in the box of such a recovered drawing go back to their line (`_rows_back_to_text`); not for
+    pictures the detector found: there the rule pulled labels out of good drawings (archimedes 92, 168,
+    197, dvurog 50, 314), and spacing does not tell labels from line ends. One-line titles keep decorated
+    initials (`_title_initials`, archimedes 5). Section numbers printed in pieces are found. Left: outer
+    dashes of dashed curves (about 25), footnote and dialogue dashes (6), the banner on archimedes 329,
+    labels and dashes in the text on archimedes 119, line ends inside the lower picture on archimedes 196.
 39c. Checks at phone width (half the page): the book is read on a phone in portrait, held in one hand.
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.

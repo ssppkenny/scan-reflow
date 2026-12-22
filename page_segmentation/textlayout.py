@@ -768,7 +768,11 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
         has_word = any(_same_row(boxes[a], boxes[b]) for k, a in enumerate(letters)
                        for b in letters[k + 1:])
         box = _union(boxes[ids])
-        centred = (text_extent is not None and len(letters) == len(ids)
+        # a digit printed in pieces: the pieces lie in the box of its letters
+        lb = _union(boxes[letters])
+        whole = bool(((boxes[ids, 0] >= lb[0] - pm.letter_gap) & (boxes[ids, 2] <= lb[2] + pm.letter_gap)
+                      & (boxes[ids, 1] >= lb[1] - pm.letter_gap) & (boxes[ids, 3] <= lb[3] + pm.letter_gap)).all())
+        centred = (text_extent is not None and whole
                    and text_extent[0] <= box[0] and box[2] <= text_extent[1]
                    and abs((box[0] + box[2]) - (text_extent[0] + text_extent[1])) / 2.0 <= pm.word_gap_hi)
         if not (in_text_row or has_word or centred):
@@ -2793,7 +2797,8 @@ def _unite_blocks(out: list, pm: PageMetrics) -> None:
 
     A block is shown as an image of its box, so ink in two boxes is shown
     twice and a drawing in two boxes is cut. Two blocks are one when their
-    boxes share at least half of the smaller one.
+    boxes share at least half of the smaller one, two pictures already when
+    they reach into each other by a letter's height both ways.
 
     A sum or a long division comes as formula blocks, strips (a rule with
     its marks: a "picture" lower than two lines) and short text, one number
@@ -2814,6 +2819,9 @@ def _unite_blocks(out: list, pm: PageMetrics) -> None:
         small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
         return ix > 0 and iy > 0 and 2 * ix * iy >= small
 
+    def cut(a, b):  # two pictures reaching into each other by a letter both ways
+        return min(min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])) >= pm.char_h
+
     def follows(a, b):
         return min(a[2], b[2]) > max(a[0], b[0]) and max(a[1] - b[3], b[1] - a[3]) < pm.char_h
 
@@ -2824,6 +2832,8 @@ def _unite_blocks(out: list, pm: PageMetrics) -> None:
 
     def one(a, b):
         if not a.is_text and not b.is_text and shared(a.box, b.box):
+            return True
+        if a.kind in ("image", "chart") and b.kind in ("image", "chart") and cut(a.box, b.box):
             return True
         for x, y in ((a, b), (b, a)):
             if short(y) and (setting(x) or is_column(x)) and shared(x.box, y.box):
@@ -2850,13 +2860,117 @@ def _unite_blocks(out: list, pm: PageMetrics) -> None:
         i = 0  # the grown block may reach others
 
 
-def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, np.ndarray]:
+def _missed_drawings(comps: list[int], boxes, labels, pm: PageMetrics) -> list[Region]:
+    """Picture regions for drawings that ended up in text regions.
+
+    `comps` are components too tall for the lines of the text region that
+    owns them: the strokes of a drawing the detector missed. Those letter-
+    sized both ways count, closer than a line pitch they are one drawing.
+    A frame around text (no ink farther from its edges than a letter) and
+    a scan border (touching the page edge) are no drawings.
+    """
+    H, W = labels.shape
+    m = int(round(pm.char_lo))
+    out: list[list[int]] = []
+    for c in comps:
+        x0, y0, x1, y1 = (int(v) for v in boxes[c])
+        if x0 <= 0 or y0 <= 0 or x1 >= W or y1 >= H or min(x1 - x0, y1 - y0) < pm.char_lo:
+            continue
+        inner = labels[y0 + m:y1 - m, x0 + m:x1 - m]
+        if x1 - x0 > 2 * m and y1 - y0 > 2 * m and not (inner == c + 1).any():
+            continue
+        out.append([x0, y0, x1, y1])
+    i = 0
+    while i < len(out):
+        a = out[i]
+        j = next((j for j in range(len(out)) if j != i and max(
+            out[j][0] - a[2], a[0] - out[j][2], out[j][1] - a[3], a[1] - out[j][3]) <= pm.pitch), None)
+        if j is None:
+            i += 1
+            continue
+        b = out[j]
+        out[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+        del out[j]
+        i = 0
+    # lower than three rows it may be a crease or a stroke joining letters
+    return [Region(tuple(b), "image", 0.0) for b in out
+            if b[3] - b[1] >= 2 * pm.pitch + pm.char_lo]
+
+
+def _rows_back_to_text(regions, owner, ink_labels, boxes, pm: PageMetrics) -> np.ndarray:
+    """Text set around a recovered drawing stays text.
+
+    Only for drawings found by :func:`_missed_drawings` (score 0): beside a
+    picture the detector found, labels level with a line cannot be told from
+    line ends by their spacing. The drawing's box also covers the ends of text lines set in its empty
+    corner. Letters whose row (smeared by the word gap) goes on outside the
+    box in a text region, with most of its letters there, belong to that
+    row; a label of the drawing stands alone.
+    """
+    from page_segmentation.reflow import GRAPHIC_KINDS
+
+    hs = boxes[:, 3] - boxes[:, 1]
+    # only letters link a row: the dashes of a drawing would chain its
+    # labels to the text beside it
+    sel = np.nonzero(pm.is_char(hs))[0]
+    if len(sel) == 0:
+        return owner
+    mask = np.isin(ink_labels, sel + 1)
+    merged = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((1, _odd(pm.word_gap_hi)), np.uint8))
+    _n, blab, _st, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
+    pairs = np.unique(np.stack([blab[mask], ink_labels[mask] - 1], axis=1), axis=0)
+    rows: dict[int, list[int]] = {}
+    for b, c in pairs.tolist():
+        rows.setdefault(b, []).append(c)
+    is_text = np.array([r.is_text for r in regions] + [False])
+    drawn = np.array([r.kind in GRAPHIC_KINDS and r.score == 0.0 for r in regions] + [False])
+    owner = owner.copy()
+    for comps in rows.values():
+        comps = np.asarray(comps)
+        own = owner[comps]
+        mine, text = comps[drawn[own]], comps[is_text[own]]
+        if len(mine) and len(text) >= max(2, len(mine)):  # a word at least
+            # the end of a line stands on the line: its letters share their
+            # feet (or tops, letters with descenders) with the text; a label
+            # that happens to be level with a line is a single letter
+            off = np.min([np.abs(boxes[mine, k] - np.median(boxes[text, k])) for k in (1, 3)], axis=0)
+            on_line = int((off <= pm.letter_gap / 2).sum())
+            if on_line < 2 or 2 * on_line <= len(mine):
+                continue
+            t = int(np.bincount(owner[text]).argmax())
+            owner[mine] = t
+            # their commas, dots and breves go with them
+            for c in mine:
+                b = boxes[c]
+                g = np.maximum.reduce([boxes[:, 0] - b[2], b[0] - boxes[:, 2],
+                                       boxes[:, 1] - b[3], b[1] - boxes[:, 3]])
+                small = np.maximum(hs, boxes[:, 2] - boxes[:, 0]) < pm.char_lo
+                owner[small & (g <= pm.letter_gap) & drawn[owner]] = t
+    return owner
+
+
+def _title_initials(b: np.ndarray, tall: np.ndarray, m: PageMetrics) -> np.ndarray:
+    """Which of the ``tall`` boxes are decorated initials of a one-line title.
+
+    The title's other letters are no higher together than one line (the limit
+    of ``tall``), and an initial stands on their line: it shares their feet.
+    """
+    letters = b[~tall & (b[:, 3] - b[:, 1] >= m.char_lo)]
+    if len(letters) < 2 or letters[:, 3].max() - letters[:, 1].min() > m.pitch + m.char_hi:
+        return np.zeros(len(b), dtype=bool)
+    return tall & (np.abs(b[:, 3] - np.median(letters[:, 3])) <= m.letter_gap)
+
+
+def analyze_page(gray: np.ndarray, regions: list[Region],
+                 second_pass: bool = False) -> tuple[PageLayout, np.ndarray]:
     """Build the :class:`PageLayout` of a (straightened) page.
 
     Returns ``(layout, labels)``; ``labels`` is the ``int32`` connected-
     component label map of the page ink (0 = background, component id
-    ``c`` has label ``c + 1``).
+    ``c`` has label ``c + 1``). When drawings turn up in the text regions
+    the page is analysed once more with them as pictures (`second_pass`).
     """
+    found = list(regions)
     if gray.ndim != 2 or gray.dtype != np.uint8:
         raise ValueError("gray must be a 2-D uint8 array")
     h, w = gray.shape
@@ -2881,6 +2995,8 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
     pm = _page_pitch_from_regions(pm, regions, owner, boxes, labels)
     regions, owner = _release_oversized(regions, owner, boxes, pm, (w, h))
     owner = _give_overlap_to_pictures(regions, owner, boxes, pm)
+    if second_pass:
+        owner = _rows_back_to_text(regions, owner, labels, boxes, pm)
 
     # Recovery catches text next to text the detector found (a missed
     # footnote, a lone word between two boxes). On a page where it found
@@ -2932,6 +3048,8 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
     for r, ids in zip(extra, extra_members):
         owner[ids] = len(regions)
         regions.append(r)
+    if extra and second_pass:  # rows found only now
+        owner = _rows_back_to_text(regions, owner, labels, boxes, pm)
     if not regions:  # a blank page: only specks
         return PageLayout(w, h, []), labels
     regions, owner = _split_at_gutters(regions, owner, boxes, pm)
@@ -2953,6 +3071,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
     geo_fence: dict[int, tuple[float, float]] = {}
     all_rel = []
     built = []  # (region, comp_ids, metrics, line components, geometry)
+    dropped: list[int] = []  # ink too tall for the text region that owns it
     for ri, r in enumerate(regions):
         comp_ids = np.nonzero(owner == ri)[0]
         if r.kind in ("image", "chart") and len(comp_ids) and pm.pitch > 0:
@@ -2983,15 +3102,28 @@ def analyze_page(gray: np.ndarray, regions: list[Region]) -> tuple[PageLayout, n
                 rm = own
         # frames and blots span more than one line (a one-line region,
         # e.g. a decorative title, has no pitch and nothing is removed)
+        one_line = False
         if rm.pitch > 0:
             # spanning two lines = taller than a pitch plus a letter (tall
             # letters and brackets, ascender to descender, stay)
-            comp_ids = comp_ids[hs[comp_ids] <= rm.pitch + rm.char_hi]
+            tall = hs[comp_ids] > rm.pitch + rm.char_hi
+            if r.kind in ("doc_title", "paragraph_title"):
+                initials = _title_initials(boxes[comp_ids], tall, rm)
+                one_line = bool(initials.any())
+                tall &= ~initials
+            dropped.extend(int(c) for c in comp_ids[tall])
+            comp_ids = comp_ids[~tall]
         if len(comp_ids) == 0:
             continue
         line_comps, geo = _region_lines(comp_ids, boxes, labels, rm, page_geo, rm is pm)
+        if one_line and len(line_comps) > 1:  # the initials would make a line of their own
+            line_comps = [np.concatenate([np.asarray(c) for c in line_comps])]
         built.append((r, comp_ids, rm, line_comps, geo))
 
+    if not second_pass:
+        missed = _missed_drawings(dropped, boxes, labels, pm)
+        if missed:
+            return analyze_page(gray, found + missed, second_pass=True)
     _rescue_marks(built, owner, boxes, hs, pm)
 
     for r, comp_ids, rm, line_comps, geo in built:

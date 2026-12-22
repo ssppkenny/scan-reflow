@@ -752,3 +752,48 @@ def test_glyph_box_covers_every_piece_joined_to_it():
     boxes = np.array([[507, 780, 613, 783], [520, 790, 536, 816], [560, 790, 576, 816], [555, 746, 565, 771]])
     for g in _line_glyphs([0, 1, 2, 3], boxes, accent_limit=6.0, char_lo=18):
         assert tuple(g.box) == tuple(_union(boxes[g.components]))
+
+
+def _letters_and_labels(score):
+    """A row of letters running into a picture's box, and a label in it."""
+    from page_segmentation.layout import Region
+
+    boxes = [[100 + 25 * k, 100, 120 + 25 * k, 122] for k in range(10)] + [[500, 100, 520, 122]]
+    labels = np.zeros((300, 700), np.int32)
+    for k, (x0, y0, x1, y1) in enumerate(boxes):
+        labels[y0:y1, x0:x1] = k + 1
+    regions = [Region((90, 90, 250, 130), "text", 0.9), Region((250, 50, 650, 280), "image", score)]
+    owner = np.array([0] * 6 + [1] * 5)
+    return regions, owner, labels, np.array(boxes)
+
+
+def test_line_end_in_a_picture_box_goes_back_to_its_line():
+    from page_segmentation.textlayout import _rows_back_to_text
+
+    regions, owner, labels, boxes = _letters_and_labels(0.0)
+    assert _rows_back_to_text(regions, owner, labels, boxes, _pm()).tolist() == [0] * 10 + [1]
+    # a picture the detector found keeps what it has
+    regions, owner, labels, boxes = _letters_and_labels(0.9)
+    assert _rows_back_to_text(regions, owner, labels, boxes, _pm()).tolist() == owner.tolist()
+
+
+def test_missed_drawing_is_found_but_a_frame_is_not():
+    from page_segmentation.textlayout import _missed_drawings
+
+    labels = np.zeros((900, 900), np.int32)
+    labels[100:400, 100:105] = labels[100:105, 100:400] = labels[395:400, 100:400] = labels[100:400, 395:400] = 1
+    labels[500:800, 100:105] = labels[500:505, 100:400] = labels[640:645, 100:400] = 2
+    boxes = np.array([[100, 100, 400, 400], [100, 500, 400, 800]])
+    assert [r.box for r in _missed_drawings([0, 1], boxes, labels, _pm())] == [(100, 500, 400, 800)]
+
+
+def test_title_keeps_its_decorated_initial():
+    from page_segmentation.textlayout import _title_initials
+
+    row = [[100, 40, 130, 122]] + [[140 + 25 * k, 100, 160 + 25 * k, 122] for k in range(5)]
+    tall = np.array([True] + [False] * 5)
+    assert _title_initials(np.array(row), tall, _pm()).tolist() == [True] + [False] * 5
+    # a stroke reaching far below the row, or two rows of letters
+    assert not _title_initials(np.array([[100, 40, 130, 300]] + row[1:]), tall, _pm()).any()
+    two = row + [[140, 200, 160, 222]]
+    assert not _title_initials(np.array(two), np.array([True] + [False] * 6), _pm()).any()
