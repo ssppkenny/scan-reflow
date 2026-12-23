@@ -333,6 +333,11 @@ Next, in this order:
     (`BookSession(syllables=True)`) and in check-phone, off in the other checks. Sample of 28 pages per
     book: loose rows 39% -> 6% and 37% -> 6%. Left: pages without a printed hyphen, words with a real
     hyphen, paragraphs whose two halves are in different blocks.
+40b. (done, baseline saved 2026-12-23: 17 of about 65 still shrunk) Formulas wider than the screen are broken, not shrunk:
+    `page_segmentation/formulas.py` finds "=", "+", "-" by shape, on the formula's axis, outside roots and
+    fractions; best place: between two formulas, then before "=", then "+"/"-" outside brackets, then
+    inside. `RegionLayout.rows` holds the rows and places, `reflow` uses them. Left: tables, formulas
+    that are one big root, text taken for a formula (archimedes 266, 285).
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
 41. Reading-order breaks (Clausner 2013).

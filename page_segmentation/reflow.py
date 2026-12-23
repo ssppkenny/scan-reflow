@@ -22,6 +22,7 @@ import cv2
 import numpy as np
 
 from page_segmentation.layout import FURNITURE_KINDS
+from page_segmentation.formulas import break_row
 from page_segmentation.textlayout import Line, PageLayout, RegionLayout, Word
 
 __all__ = ["Placement", "ReflowResult", "reflow", "render", "paragraphs", "starts_paragraph"]
@@ -557,6 +558,21 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                 y += block_gap * page_pitch * zoom
             x0, y0, x1, y1 = region.box
             w, h = (x1 - x0) * zoom, (y1 - y0) * zoom
+            if w > avail and region.rows:
+                # break the formula; pieces that still do not fit shrink it all
+                pieces = [q for row in region.rows for q in break_row(row, avail / zoom)]
+                k = min(zoom, avail / max(q[2] - q[0] for q in pieces))
+                # not for a gain nobody sees (a lone "y" split off)
+                if len(pieces) > 1 and k > 1.1 * avail / (x1 - x0) or k == zoom:
+                    for n, q in enumerate(pieces):
+                        if n:
+                            y += block_gap / 2 * page_pitch * zoom
+                        w, h = max(1, int((q[2] - q[0]) * k)), max(1, int(round((q[3] - q[1]) * k)))
+                        dx = m + (avail - w) // 2
+                        placements.append(Placement(ri, -1, -1, q, (dx, int(y), dx + w, int(y) + h)))
+                        y += h
+                    prev_class, prev_desc = "block", None
+                    continue
             if w > avail:
                 h, w = h * avail / w, float(avail)
             w, h = max(1, int(round(w))), max(1, int(round(h)))

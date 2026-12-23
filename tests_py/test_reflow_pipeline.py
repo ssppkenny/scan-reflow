@@ -962,3 +962,64 @@ def test_syllables_come_from_characters_at_the_same_place():
     word.glyphs[1:3] = [type(word.glyphs[0])((112, 100, 134, 120), [1, 2])]
     set_breaks(layout, chars)
     assert word.breaks == (4, 6)
+
+
+def _formula(*marks):
+    """A page crop with drawn signs: ("=", x, y), ("+", ...), ("-", ...) with
+    their centre, or ("box", x0, y0, x1, y1) for a letter, bar or frame."""
+    img = np.zeros((300, 900), np.uint8)
+    for m in marks:
+        if m[0] == "box":
+            cv2.rectangle(img, m[1:3], (m[3] - 1, m[4] - 1), 255, -1)
+            continue
+        kind, x, y = m
+        if kind == "=":
+            img[y - 5:y - 2, x - 12:x + 12] = img[y + 2:y + 5, x - 12:x + 12] = 255
+        else:
+            img[y - 1:y + 2, x - 12:x + 12] = 255
+            if kind == "+":
+                img[y - 12:y + 12, x - 1:x + 2] = 255
+    return cv2.connectedComponents(img, connectivity=8)[1]
+
+
+def _letter(x, y=100):
+    return ("box", x - 8, y - 11, x + 8, y + 11)
+
+
+def test_formula_breaks_before_signs_but_not_in_fractions_or_exponents():
+    from page_segmentation.formulas import OPERATOR, RELATION, formula_rows
+
+    marks = [_letter(100), ("=", 150, 100), _letter(200), ("+", 250, 100), _letter(300),
+             ("box", 316, 84, 326, 87),  # a minus in an exponent
+             ("=", 400, 100), ("-", 440, 100), _letter(480),  # a minus after "=" is no operator
+             ("box", 540, 99, 700, 102), _letter(580, 70), ("-", 620, 70), _letter(660, 70), _letter(620, 130)]
+    rows = formula_rows(_formula(*marks), (80, 40, 720, 160), 22.0)
+    assert len(rows) == 1
+    cuts = rows[0].cuts
+    assert [r for _, r in cuts] == [RELATION, OPERATOR, RELATION]
+    assert all(lo < x < hi for (x, _), (lo, hi) in zip(cuts, [(108, 138), (208, 238), (326, 388)]))
+
+
+def test_tight_formula_rows_are_not_mixed():
+    from page_segmentation.formulas import formula_rows
+
+    one = [_letter(100), ("+", 150, 100), _letter(200), ("box", 192, 112, 208, 124)]  # a deep letter
+    two = [("+", 100, 142), _letter(150, 142), ("=", 200, 142), _letter(250, 142)]
+    rows = formula_rows(_formula(*one, *two), (80, 80, 270, 160), 22.0)
+    assert len(rows) == 2 and rows[0].box[3] <= 131 and rows[1].box[1] >= 124
+
+
+def test_wide_formula_is_broken_and_loses_nothing():
+    from page_segmentation.formulas import formula_rows
+    from page_segmentation.textlayout import PageLayout, RegionLayout
+
+    marks = [_letter(100)] + [m for k in range(6) for m in (("+", 150 + 100 * k, 100), _letter(200 + 100 * k))]
+    box = (92, 88, 708, 112)
+    region = RegionLayout(box, "formula", 1.0, False, rows=formula_rows(_formula(*marks), box, 22.0))
+    layout = PageLayout(900, 300, [region])
+    res = reflow(layout, 320, margin=0)
+    src = [p.src for p in res.placements]
+    assert len(src) == 3 and src[0][0] == 92 and src[-1][2] == 708
+    assert all(a[2] == b[0] for a, b in zip(src, src[1:]))  # the pieces join
+    assert all(p.dst[2] - p.dst[0] == p.src[2] - p.src[0] for p in res.placements)  # full size
+    assert len(reflow(layout, 900).placements) == 1  # it fits: untouched

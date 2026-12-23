@@ -55,6 +55,7 @@ def measure(layout, res) -> dict:
     out = {"rows": 0, "loose": [], "words": [], "formulas": [], "outside": 0, "missing": 0, "broken": 0}
     rows: list[list] = []
     placed: dict[tuple, list[int]] = {}
+    counted: set[int] = set()
     for p in res.placements:
         x0, _, x1, _ = p.dst
         if p.hyphen_added:  # belongs to the word piece before it
@@ -71,7 +72,9 @@ def measure(layout, res) -> dict:
         # rounding moves each edge by half a pixel at most
         shrunk = (x1 - x0) + 1 < p.src[2] - p.src[0] and not p.hyphen_dropped
         if p.word < 0:
-            if shrunk and layout.regions[p.region].kind not in GRAPHIC_KINDS:
+            # a formula broken into pieces counts once
+            if shrunk and layout.regions[p.region].kind not in GRAPHIC_KINDS and p.region not in counted:
+                counted.add(p.region)
                 out["formulas"].append({"box": [int(v) for v in p.src], "scale": round(scale, 2)})
             rows.append([])
             continue

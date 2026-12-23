@@ -78,6 +78,7 @@ class RegionLayout:
     is_text: bool
     lines: list[Line] = field(default_factory=list)
     line_pitch: float = 0.0  # baseline-to-baseline distance (0 if unknown)
+    rows: list = field(default_factory=list)  # a formula's rows with their break places (formulas.py)
 
 
 @dataclass
@@ -3023,6 +3024,12 @@ def _rows_back_to_text(regions, owner, ink_labels, boxes, pm: PageMetrics) -> np
     return owner
 
 
+def _moved(row, dx: int, dy: int):
+    """A formula row found in a crop, at its place on the page."""
+    b = row.box
+    return type(row)((b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy), tuple((x + dx, k) for x, k in row.cuts))
+
+
 def _title_initials(b: np.ndarray, tall: np.ndarray, m: PageMetrics) -> np.ndarray:
     """Which of the ``tall`` boxes are decorated initials of a one-line title.
 
@@ -3301,5 +3308,15 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _infer_display_lines(out, pm)
     _split_verse_runs(out, pm)
     _unite_blocks(out, pm)
+    if any(r.kind == "formula" for r in out):
+        from page_segmentation.formulas import formula_rows
+
+        words = [c + 1 for r in out for ln in r.lines for wd in ln.words for g in wd.glyphs for c in g.components]
+        for r in out:
+            if r.kind == "formula" and not r.is_text:
+                x0, y0, x1, y1 = (int(v) for v in r.box)
+                crop = labels[y0:y1, x0:x1]
+                own = np.where(np.isin(crop, words), 0, crop)
+                r.rows = [_moved(row, x0, y0) for row in formula_rows(own, (0, 0, x1 - x0, y1 - y0), pm.char_h)]
     order = _order_with_captions(out)
     return PageLayout(w, h, [out[i] for i in order]), labels
