@@ -165,7 +165,7 @@ class _UnionFind:
 # --------------------------------------------------------------------------
 # reading order of regions
 
-def xy_cut_order(boxes: list[Box], first: list[bool] | None = None) -> list[int]:
+def xy_cut_order(boxes: list[Box], first: list[bool | None] | None = None) -> list[int]:
     """Reading order of boxes (Breuel 2003, "High performance document
     layout analysis"), by topological sort of two rules:
 
@@ -224,8 +224,9 @@ def xy_cut_order(boxes: list[Box], first: list[bool] | None = None) -> list[int]
         return not xov(i, j) and min(b[i][3], b[j][3]) > max(b[i][1], b[j][1])
 
     def before(i, j):
-        # a picture beside text comes before it (never inside a sentence)
-        if first is not None and first[i] != first[j] and side_by_side(i, j):
+        # a picture (first: True) beside text (False) comes before it, never
+        # inside a sentence; None (a formula) takes no part in this rule
+        if first is not None and {first[i], first[j]} == {True, False} and side_by_side(i, j):
             return first[i]
         if xov(i, j):
             return cy[i] < cy[j]
@@ -2835,7 +2836,9 @@ def _order_with_captions(out: list) -> list[int]:
         units.setdefault(owner_of.get(i, i), []).append(i)
     heads = list(units)
     unit_boxes = [_union([out[k].box for k in units[hd]]) for hd in heads]
-    is_block = [not out[hd].is_text for hd in heads]
+    # (a display formula is part of the sentence around it: a word left of
+    # it is read before it)
+    is_block = [None if out[hd].kind in ("formula", "formula_number") else not out[hd].is_text for hd in heads]
     order = []
 
     def place(k):  # a formula number follows its formula

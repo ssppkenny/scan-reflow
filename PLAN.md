@@ -363,6 +363,22 @@ Next, in this order:
     Leftover: a heading wider than the screen is justified like text (functions 82); it should not be stretched.
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
+40g. (done) Reading-order check (`check-order`: Tesseract reads the page on its own;
+    moved blocks, paragraphs started inside a sentence, paragraph starts missed) and what it found:
+    - a drawing whose box reaches into the lines beside it counts as beside them (archimedes 17, 196, 245);
+    - the text makes room for a picture some lines early (`wrap_top`; archimedes, dvurog 43, 121);
+    - headings of several lines or of two boxes in one row stay whole; a hyphenated word never ends a paragraph;
+    - entries set beside their number or mark stay whole (bibliography functions 140, 141);
+    - room for another line ends a paragraph (page numbers were joined to the text, mostly dvurog);
+    - a full stop or a letter a little wider than tall was taken for a hyphen and dropped (all books); a thick mark
+      is a hyphen only when it floats a quarter x-height above the letters' line (smudged hyphens, archimedes 36);
+    - a word left of a display formula comes before it (the picture-first rule applied to formulas too).
+    Tried and dropped: "a block with no line at its height is not beside the text" (1 better, 4 worse).
+    Way of working: save all layouts once, then try each rule alone on all 977 pages in seconds; rule for list
+    items first helped functions only and harmed archimedes and dvurog, seen at once.
+    Leftover: a speck after the last letter taken for a hyphen (dvurog 468); fractions and page numbers taken for
+    captions (archimedes 36, 199); heading «Глава пятнадцатая» joined to the text (archimedes 11, older); about
+    20 smudged hyphens not recognised; the check does not see where formulas and pictures are placed.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

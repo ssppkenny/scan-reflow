@@ -159,7 +159,8 @@ def _column_right(layout: PageLayout, ri: int, rj: int | None) -> float:
 
 
 def starts_paragraph(line: Line, prev: Line | None, column_right: float, space: float,
-                     line_left: float | None = None, prev_left: float | None = None) -> bool:
+                     line_left: float | None = None, prev_left: float | None = None,
+                     same_block: bool = False) -> bool:
     """Does `line` start a new paragraph after `prev` (previous line in
     reading order)?
 
@@ -175,7 +176,10 @@ def starts_paragraph(line: Line, prev: Line | None, column_right: float, space: 
     # (a picture on the left moves it); `column_right` is the right edge
     # of free space after `prev` (a picture on the right moves it)
     shift = (line_left - prev_left) if line_left is not None and prev_left is not None else 0.0
-    if line.box[0] - prev.box[0] - shift > space:
+    # (a line at the edge of its own block is not indented, wherever ink in
+    # the margin makes the previous line start)
+    at_edge = same_block and line_left is not None and line.box[0] - line_left <= space
+    if line.box[0] - prev.box[0] - shift > space and not at_edge:
         return True
     # indented from its own column edge: a paragraph start even when the
     # previous line was indented too (consecutive dialogue lines)
@@ -208,15 +212,29 @@ def ends_with_hyphen(line: Line) -> bool:
     A hyphen is a flat mark (wider than tall, narrower than an x-height: a
     dash is wider) after at least one other glyph of the word, with its
     middle in the middle half of the x-height (a period or comma sits on
-    the baseline)."""
+    the baseline). In a smudged print it is hardly wider than tall, like
+    many full stops and letters: then it must also float, with a quarter of
+    the x-height free below it, and not be the upper dot of a colon."""
     if not line.words or len(line.words[-1].glyphs) < 2:
         return False
     x0, y0, x1, y1 = line.words[-1].glyphs[-1].box
     w, h = x1 - x0, y1 - y0
     if not (h < w < line.x_height):
         return False
-    up = (line.baseline_at((x0 + x1) / 2) - (y0 + y1) / 2) / line.x_height
-    return 0.25 <= up <= 0.75
+    base = line.baseline_at((x0 + x1) / 2)
+    if not 0.25 <= (base - (y0 + y1) / 2) / line.x_height <= 0.75:
+        return False
+    if w > 1.5 * h:
+        return True
+    before = line.words[-1].glyphs[-2].box
+    if 2 * (min(x1, before[2]) - max(x0, before[0])) > min(w, before[2] - before[0]):
+        return False
+    # the letters before it show the baseline better than the line's fit
+    tall = [g.box[3] for wd in line.words for g in wd.glyphs[:-1 if wd is line.words[-1] else None]
+            if g.box[3] - g.box[1] >= 0.75 * line.x_height]
+    if tall:
+        base = min(base, float(np.median(tall[-3:])))
+    return base - y1 >= line.x_height / 4
 
 
 def _without_last_glyph(wd: Word) -> Word:
@@ -501,19 +519,69 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
             bottom = max(bottom, cur)
         return bottom
 
+    def wrap_top(b):
+        """Upper edge of the space beside block `b`, found as in
+        :func:`wrap_bottom`: the text often makes room a few lines early."""
+        top = b[1] - reach
+        for side in (0, 1):
+            wrapped = [l for l in all_lines if min(l.box[3], b[3]) > max(l.box[1], b[1])
+                       and (b[2] <= l.box[0] if side == 0 else l.box[2] <= b[0])]
+            if not wrapped:
+                continue
+            v = np.asarray([l.box[0] if side == 0 else -l.box[2] for l in wrapped], dtype=np.float64)
+            e = float(np.median(v[v <= np.median(v)]))
+            cur = min(l.box[1] for l in wrapped)
+            for l in sorted(all_lines, key=lambda l: -l.box[3]):
+                if (l.box[1] + l.box[3]) / 2 >= cur:
+                    continue
+                if cur - l.box[3] > reach or abs((l.box[0] if side == 0 else -l.box[2]) - e) > page_space:
+                    break
+                cur = l.box[1]
+            top = min(top, cur)
+        return top
+
     wrap = {tuple(b): wrap_bottom(b) for b in blocks}
+    above = {tuple(b): wrap_top(b) for b in blocks}
 
     def beside(ln, b):
-        return min(ln.box[3], wrap[tuple(b)]) > max(ln.box[1], b[1] - reach)
+        return min(ln.box[3], wrap[tuple(b)]) > max(ln.box[1], above[tuple(b)])
+
+    def cuts(ln, b):
+        # the box of a slanted drawing reaches into the lines beside it
+        return (min(ln.box[3], b[3]) > max(ln.box[1], b[1])
+                and min(ln.box[2], b[2]) > max(ln.box[0], b[0]))
+
+    def on_right(ln, b):
+        return beside(ln, b) and b[0] >= ln.box[2]
+
+    def on_left(ln, b):
+        return beside(ln, b) and b[2] <= ln.box[0]
+
+    def cut_side(b):
+        """Which side of the lines it reaches into block `b` stands on:
+        1 right, -1 left, 0 neither (it lies across them)."""
+        ls = [l.box for l in all_lines if cuts(l, b)]
+        if not ls:
+            return 0
+        mid = (b[0] + b[2]) / 2
+        return int(mid > np.median([l[2] for l in ls])) - int(mid < np.median([l[0] for l in ls]))
+
+    side_of = {tuple(b): cut_side(b) for b in blocks}
+
+    def cut_right(ln, b):
+        return side_of[tuple(b)] == 1 and cuts(ln, b)
+
+    def cut_left(ln, b):
+        return side_of[tuple(b)] == -1 and cuts(ln, b)
 
     def free_right(ln, right):
         """right edge of free space after a line: the column edge, or, beside
         a picture/block on its right, the typical end of the lines beside it"""
         edges = []
         for b in blocks:
-            if beside(ln, b) and b[0] >= ln.box[2]:
-                ends = [l.box[2] for l in all_lines if beside(l, b) and b[0] >= l.box[2]]
-                edges.append(float(np.median(ends)) if ends else b[0])
+            for side in (on_right, cut_right):
+                if side(ln, b):
+                    edges.append(float(np.median([l.box[2] for l in all_lines if side(l, b)] or [b[0]])))
         return min([right] + edges)
 
     def free_left(ln, left):
@@ -522,11 +590,41 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
         a picture and its text is a margin, not an indent)"""
         edges = []
         for b in blocks:
-            if beside(ln, b) and b[2] <= ln.box[0]:
-                starts = [l.box[0] for l in all_lines if beside(l, b) and b[2] <= l.box[0]]
-                st = np.asarray(starts, dtype=np.float64)
-                edges.append(float(np.median(st[st <= np.median(st)])) if len(st) else b[2])
+            for side in (on_left, cut_left):
+                if side(ln, b):
+                    st = np.asarray([l.box[0] for l in all_lines if side(l, b)] or [b[2]], dtype=np.float64)
+                    edges.append(float(np.median(st[st <= np.median(st)])))
         return max([left] + edges)
+
+    def apart(ln, prev):
+        """Is there room for another line between `prev` and `ln` (the space
+        around a heading, or above the page number)? Nearer two line
+        pitches than one; a tall fraction in one of the lines also moves
+        them apart, there only the white space counts."""
+        if max(ln.box[3] - ln.box[1], prev.box[3] - prev.box[1]) > reach:
+            return 0 < reach < ln.box[1] - prev.box[3]
+        return (ln.box[1] + ln.box[3]) - (prev.box[1] + prev.box[3]) > 3 * reach
+
+    def continues(ln, prev, first, ri, li, column, space):
+        """Does `ln` surely go on with the paragraph of `prev`, whose first
+        line is `first`, wherever it starts?"""
+        # the lines of one heading are centred
+        if li > 0 and layout.regions[ri].kind in TITLE_KINDS:
+            return True
+        # further right in the same row (a heading set in two boxes)
+        if li == 0 and ln.box[0] >= prev.box[2] and (
+                2 * (min(ln.box[3], prev.box[3]) - max(ln.box[1], prev.box[1]))
+                > min(ln.box[3] - ln.box[1], prev.box[3] - prev.box[1])):
+            return True
+        # a word goes on
+        if ends_with_hyphen(prev):
+            return True
+        # an item's text is set beside its mark: after a full first line the
+        # next one starts under its second word
+        head = layout.regions[first[0]].lines[first[1]]
+        return (head is prev and len(prev.words) > 1 and ln.box[0] - prev.box[0] > space
+                and abs(ln.box[0] - prev.words[1].box[0]) <= space / 2
+                and prev.box[2] + space + ln.words[0].box[2] - ln.words[0].box[0] > column)
 
     hanging = _hanging_entries(layout, page_space, free_right, free_left)
     for ri, region in enumerate(layout.regions):
@@ -574,6 +672,7 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
             else:
                 prev, right = None, 0.0
                 prev_region_left = region_left
+            column = right  # before the room beside pictures is taken off
             if prev is not None:
                 right = free_right(prev, right)
             if hanging and region.kind not in TITLE_KINDS:
@@ -582,9 +681,15 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
                 else:
                     flow[-1][2].append((ri, li))
                 continue
+            if prev is not None and li == 0 and apart(ln, prev):
+                flow.append(("para", cls, [(ri, li)]))
+                continue
+            if prev is not None and continues(ln, prev, flow[-1][2][0], ri, li, column, space):
+                flow[-1][2].append((ri, li))
+                continue
             if starts_paragraph(ln, prev, right, space,
                                 free_left(ln, region_left),
-                                free_left(prev, prev_region_left) if prev is not None else None):
+                                free_left(prev, prev_region_left) if prev is not None else None, li > 0):
                 flow.append(("para", cls, [(ri, li)]))
             else:
                 flow[-1][2].append((ri, li))

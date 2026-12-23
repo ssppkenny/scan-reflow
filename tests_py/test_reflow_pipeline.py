@@ -690,6 +690,12 @@ def test_other_marks_at_a_line_end_are_no_hyphens(mark):
     assert not any(p.hyphen_dropped for p in reflow(_hyphen_layout(mark), 1000).placements)
 
 
+@pytest.mark.parametrize("mark,hyphen", [((3, -14, 13, -6), True), ((3, -9, 13, -1), False), ((3, -16, 13, -8), True)],
+                         ids=["thick hyphen", "wide full stop", "thick and high"])
+def test_a_smudged_hyphen_floats_above_the_line(mark, hyphen):
+    assert any(p.hyphen_dropped for p in reflow(_hyphen_layout(mark), 1000).placements) is hyphen
+
+
 def _pm():
     from page_segmentation.metrics import PageMetrics
 
@@ -1212,3 +1218,102 @@ def test_only_columns_next_to_a_line_keep_it_out_of_the_text():
     assert owner_of_line([line, (0, 160, 180, 600), (220, 160, 400, 600)], "paragraph_title") == 0
     # a page number beside a speck at the foot of the page is no column
     assert owner_of_line([line, (0, 140, 400, 600), (180, 700, 220, 720), (380, 690, 390, 720)], "formula") == 1
+
+
+def _page_layout(regions, width=400):
+    """Regions as (kind, rows) with rows (start, row number, letters of the
+    words), or (kind, box) for a picture."""
+    from page_segmentation.textlayout import PageLayout, RegionLayout
+
+    out = []
+    for kind, rows in regions:
+        if isinstance(rows, tuple):
+            out.append(RegionLayout(rows, kind, 1.0, False, [], 0.0))
+            continue
+        lines = []
+        for x, k, words in rows:
+            ln = _list_layout([(x, words)]).regions[0].lines[0]
+            up = 40 * k
+            for wd in ln.words:
+                wd.box = (wd.box[0], wd.box[1] + up, wd.box[2], wd.box[3] + up)
+                for g in wd.glyphs:
+                    g.box = (g.box[0], g.box[1] + up, g.box[2], g.box[3] + up)
+            ln.box = (ln.box[0], ln.box[1] + up, ln.box[2], ln.box[3] + up)
+            ln.baseline = (0.0, 60.0 + up)
+            lines.append(ln)
+        b = np.array([ln.box for ln in lines])
+        box = (int(b[:, 0].min()), int(b[:, 1].min()), int(b[:, 2].max()), int(b[:, 3].max()))
+        out.append(RegionLayout(box, kind, 1.0, True, lines, 40.0))
+    return PageLayout(width, 1000, out)
+
+
+def _paras(layout):
+    from page_segmentation.reflow import _flow
+
+    return [p[2] for p in _flow(layout, False, 15.0) if p[0] == "para"]
+
+
+FULL = (5, 5, 5)  # ends at 316 when it starts at 20
+
+
+def test_a_heading_stays_whole():
+    centred = _page_layout([("paragraph_title", [(20, 0, FULL), (120, 1, (4,))]), ("text", [(50, 3, FULL)])])
+    assert _paras(centred) == [[(0, 0), (0, 1)], [(1, 0)]]
+    two_boxes = _page_layout([("text", [(60, 0, (4,))]), ("text", [(200, 0, (6,))]), ("text", [(50, 2, FULL)])])
+    assert _paras(two_boxes) == [[(0, 0), (1, 0)], [(2, 0)]]
+
+
+def test_an_entry_with_its_number_in_the_margin_stays_whole():
+    # [1] entry text ...      after a full line the text goes on under the
+    #     continued           text, after a short one a paragraph starts
+    full = _page_layout([("text", [(20, 0, (1, 5, 5, 3)), (50, 1, (3,)), (20, 2, (1, 5, 5, 3)), (50, 3, (3,))])])
+    first = full.regions[0].lines[0]
+    assert full.regions[0].lines[1].box[0] == first.words[1].box[0]
+    assert _paras(full) == [[(0, 0), (0, 1)], [(0, 2), (0, 3)]]
+    talk = _page_layout([("text", [(20, 0, FULL), (20, 1, FULL), (20, 2, (1, 3)), (50, 3, (4, 4, 5)), (20, 4, FULL)])])
+    assert [(0, 3), (0, 4)] in _paras(talk)
+
+
+def test_a_drawing_that_reaches_into_the_column_does_not_end_paragraphs():
+    # narrow column, the drawing's box cuts into its lines; full width below
+    rows = [(20, k, FULL) for k in range(4)]
+    page = _page_layout([("image", (300, 30, 800, 200)), ("text", rows),
+                         ("text", [(20, 5, (9, 9, 9, 9)), (20, 6, (9, 9, 9, 9))])], width=820)
+    assert _paras(page)[0][:4] == [(1, 0), (1, 1), (1, 2), (1, 3)]
+
+
+def test_ink_in_the_margin_does_not_indent_the_next_line():
+    page = _page_layout([("text", [(50, 0, FULL), (50, 1, FULL), (10, 2, (1, 5, 5, 5)), (50, 3, FULL), (50, 4, FULL)])])
+    assert _paras(page) == [[(0, k) for k in range(5)]]
+
+
+def test_a_full_stop_is_no_hyphen():
+    from page_segmentation.reflow import ends_with_hyphen
+
+    def ends(mark, off=0):
+        ln = _hyphen_layout(mark).regions[0].lines[0]
+        ln.baseline = (0.0, ln.baseline[1] + off)  # the fitted baseline runs `off` below the letters
+        return ends_with_hyphen(ln)
+
+    assert ends((3, -12, 15, -8))
+    assert not ends((3, -6, 10, 0), off=4)  # a full stop on a line whose baseline is a little off
+    assert ends((3, -13, 11, -6), off=4)    # a thick hyphen on such a line
+    assert not ends((3, -18, 22, 0))        # a letter a little wider than tall
+
+
+def test_a_word_left_of_a_formula_is_read_before_it():
+    from page_segmentation.textlayout import RegionLayout, _order_with_captions
+
+    def order(*regions):
+        return _order_with_captions([RegionLayout(b, k, 1.0, k == "text", [], 40.0) for k, b in regions])
+
+    above, word, below = ("text", (0, 0, 600, 80)), ("text", (0, 100, 60, 125)), ("text", (0, 220, 600, 300))
+    assert order(above, ("formula", (200, 115, 450, 200)), word, below) == [0, 2, 1, 3]
+    # a picture still comes before the text beside it
+    assert order(("text", (0, 0, 300, 200)), ("image", (320, 10, 600, 190))) == [1, 0]
+
+
+def test_room_for_another_line_ends_a_paragraph():
+    # a page number under the text; a heading the detector took for text
+    number = _page_layout([("text", [(20, k, FULL) for k in range(3)]), ("text", [(160, 5, (2,))])])
+    assert _paras(number) == [[(0, 0), (0, 1), (0, 2)], [(1, 0)]]

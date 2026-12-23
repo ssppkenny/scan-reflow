@@ -1,14 +1,14 @@
 """Run the reflow checks on several books and compare with saved baselines.
 
 For each book, runs check-lost, check-neighbours and (when <book>.epub
-exists next to it) check-epub and check-phone, one after another, and keeps each check's
+exists next to it) check-epub, check-phone and check-order, one after another, and keeps each check's
 per-page results in reports/check_all/<book>/<check>.json. A page's
 badness is the number of lost groups, the number of torn pairs plus
 overlaps, the EPUB score, or the number of loose rows at phone width. The report lists only the pages whose
 badness changed against the baseline (reports/baselines/<book>/), worst
 regression first; --save-baseline makes this run the new baseline.
 
-Usage: pixi run check-all [--books a.djvu,b.djvu] [--checks lost,neighbours,epub,phone]
+Usage: pixi run check-all [--books a.djvu,b.djvu] [--checks lost,neighbours,epub,phone,order]
                           [--pages 1-50] [--jobs 1] [--save-baseline]
 """
 from __future__ import annotations
@@ -34,6 +34,8 @@ CHECKS = {
              lambda r: r.get("score", 0)),
     "phone": ("check_phone.py", REPORTS / "phone_check" / "results.json",
               lambda r: len(r.get("loose", []))),
+    "order": ("check_order.py", REPORTS / "order_check" / "results.json",
+              lambda r: len(r.get("moved", [])) + (1 if r.get("error") else 0)),
 }
 
 # further counts read from the same results, compared on their own lines
@@ -43,6 +45,8 @@ PARTS = {
                    "word merges": lambda r: len(r.get("merge", []))},
     "phone": {"shrunk or cut at phone width": lambda r: (len(r.get("words", [])) + len(r.get("formulas", []))
                                                          + r.get("outside", 0) + r.get("missing", 0) + (1 if r.get("error") else 0))},
+    "order": {"paragraphs joined": lambda r: len(r.get("joined", [])),
+              "paragraphs parted": lambda r: len(r.get("parted", []))},
 }
 
 
@@ -92,7 +96,7 @@ def _compare(name: str, now: dict[int, float], base: dict[int, float] | None) ->
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--books", help="comma-separated, default: " + ",".join(BOOKS))
-    ap.add_argument("--checks", default="lost,neighbours,epub,phone")
+    ap.add_argument("--checks", default="lost,neighbours,epub,phone,order")
     ap.add_argument("--pages")
     ap.add_argument("--jobs", type=int, default=1, help="workers per check (default 1: quiet)")
     ap.add_argument("--save-baseline", action="store_true")

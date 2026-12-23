@@ -111,12 +111,15 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   of lost groups in `reports/lost_check/`. Run it with check-epub after
   layout changes; compare layouts, not only verdicts.
 - All checks with baselines (2026-12-22): `pixi run check-all [--books a.djvu,b.djvu]
-  [--checks lost,neighbours,epub,phone] [--pages ...] [--jobs 1] [--save-baseline]` runs the
+  [--checks lost,neighbours,epub,phone,order] [--pages ...] [--jobs 1] [--save-baseline]` runs the
   checks one after another (default one worker: the user wants the machine quiet), keeps
   per-page results in `reports/check_all/<book>/`, and reports only pages whose badness
   changed against `reports/baselines/<book>/`. check-epub runs only where `<book>.epub` exists.
   check-phone (2026-12-23) reflows at half the page width and counts loose rows,
   shrunk words and formulas, and ink off the screen; report in `reports/phone_check/`.
+- Reading-order check (2026-12-23): `pixi run check-order [--book X.djvu] [--pages ...]`, also part of
+  check-all. Compares line order and paragraph starts with Tesseract's own reading of the page
+  (cached per page image in `reports/order_check/ocr/`); report in `reports/order_check/`.
 - Syllable breaking (2026-12-23): `page_segmentation/syllables.py`, needs `tesseract` with
   rus+eng (Homebrew, on PATH; not a pixi dep) and `pyphen` (pixi). Without them the reflow
   works as before. The word list for real hyphens ("что-то") is made by
