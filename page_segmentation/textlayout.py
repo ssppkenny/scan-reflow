@@ -426,7 +426,7 @@ def _release_oversized(regions, owner, boxes, pm: PageMetrics, size):
 
     A component owned by a text region that is taller than any letter and
     reaches out of the region's box by more than a line pitch is not part
-    of its lines: it is a drawing the detector missed (a chart whose empty
+    of its lines (in a title, than twice its own letters): it is a drawing the detector missed (a chart whose empty
     corner holds wrapped text). Such components closer than a pitch form
     one picture; free components inside its box (its labels) join it. Text
     inside the box stays text, set on the picture.
@@ -435,10 +435,18 @@ def _release_oversized(regions, owner, boxes, pm: PageMetrics, size):
         return regions, owner
     W, H = size
     hs = boxes[:, 3] - boxes[:, 1]
+    # a box mostly of ink taller than any letter is a line of large letters (a
+    # title): they are measured by each other
+    ids = np.nonzero(owner >= 0)[0]
+    tallest = {}
+    for k in np.unique(owner[ids]):
+        own = hs[ids[owner[ids] == k]]
+        big = own[own > pm.char_hi]
+        tallest[k] = 2 * float(np.median(big)) if 2 * len(big) > len(own) else pm.char_hi
     seeds = []
-    for c in np.nonzero(owner >= 0)[0]:
+    for c in ids:
         r = regions[owner[c]]
-        if not r.is_text or hs[c] <= pm.char_hi:
+        if not r.is_text or hs[c] <= tallest[owner[c]]:
             continue
         if boxes[c][0] <= 0 or boxes[c][1] <= 0 or boxes[c][2] >= W or boxes[c][3] >= H:
             continue  # a scan border, not a drawing
@@ -2363,70 +2371,6 @@ def _merge_nested_text(out: list) -> None:
                 break
 
 
-def _drop_frame_pieces(out: list, pm: PageMetrics) -> None:
-    """Remove pieces of a drawn frame from the ends of body text lines.
-
-    A boxed formula beside a column leaves its rule (every glyph shorter
-    than a letter, one longer than a line pitch) or side stroke (taller
-    than a line pitch, every glyph narrower than a letter) at the end of a
-    neighbouring column's line; the line, and the block's box, then reach
-    across into the formula's block. Such words, lying outside the block's
-    column, carry no text: they are dropped from both ends of the lines of
-    body text blocks.
-    """
-    if pm.pitch <= 0:
-        return
-
-    def frame(word):
-        h = word.box[3] - word.box[1]
-        if (all(g.box[3] - g.box[1] < pm.char_lo for g in word.glyphs)
-                and any(g.box[2] - g.box[0] > pm.pitch for g in word.glyphs)):
-            return True  # a rule, possibly broken into dashes and dots
-        return h > pm.pitch and all(g.box[2] - g.box[0] < pm.char_lo for g in word.glyphs)
-
-    for k, r in enumerate(out):
-        if not (r.is_text and r.kind == "text" and r.lines):
-            continue
-        # the block's column: a frame piece lies outside it (it reaches
-        # across into the formula's block; a wide em dash starting a
-        # dialogue line is inside)
-        st = np.array([l.box[0] for l in r.lines], dtype=np.float64)
-        en = np.array([l.box[2] for l in r.lines], dtype=np.float64)
-        col0 = float(np.median(st[st <= np.median(st)]))
-        col1 = float(np.median(en[en >= np.median(en)]))
-        lines, changed = [], False
-        for l in r.lines:
-            ws = list(l.words)
-            while ws and frame(ws[0]) and ws[0].box[2] <= col0:
-                ws.pop(0)
-            while ws and frame(ws[-1]) and ws[-1].box[0] >= col1:
-                ws.pop()
-            if len(ws) == len(l.words):
-                lines.append(l)
-                continue
-            changed = True
-            if ws:
-                lines.append(Line(_union([x.box for x in ws]), l.baseline, l.x_height, ws))
-        if changed and lines:
-            out[k] = RegionLayout(_union([l.box for l in lines]), r.kind, r.score, True, lines, r.line_pitch)
-
-
-def _letterless_to_pictures(out: list, pm: PageMetrics) -> None:
-    """A "text" block without a single letter is a picture (in place).
-
-    The detector sometimes labels a small drawing as text. Every glyph of
-    such a block is taller than the page's tallest letter (char_hi), so
-    none of it can be read as text. (A small-font caption is the opposite:
-    its letters are smaller than the body's, never taller.)
-    """
-    for k, r in enumerate(out):
-        if not r.is_text or not r.lines:
-            continue
-        gs = [g.box for l in r.lines for w in l.words for g in w.glyphs]
-        if gs and all(g[3] - g[1] > pm.char_hi for g in gs):
-            out[k] = RegionLayout(r.box, "image", r.score, False)
-
-
 def _verify_captions(out: list, pm: PageMetrics) -> None:
     """Check detected captions against the page's body text (in place).
 
@@ -3543,8 +3487,6 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         out.append(RegionLayout(rbox, r.kind, r.score, True, lines, pitch))
 
     _furniture_to_text(out)
-    _drop_frame_pieces(out, pm)
-    _letterless_to_pictures(out, pm)
     _split_framed_lines(out, pm)
     _verify_captions(out, pm)
     _infer_captions(out, pm)

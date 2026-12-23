@@ -379,6 +379,14 @@ Next, in this order:
     Leftover: a speck after the last letter taken for a hyphen (dvurog 468); fractions and page numbers taken for
     captions (archimedes 36, 199); heading «Глава пятнадцатая» joined to the text (archimedes 11, older); about
     20 smudged hyphens not recognised; the check does not see where formulas and pictures are placed.
+40h. (in work) Special rules reviewed against overfitting: counted on which of the 977 pages each of 28 layout steps
+    changes anything (10 minutes, one pass), rare ones switched off on their own pages and looked at.
+    - removed: `_drop_frame_pieces` (2 pages, no gain, deleted ink) and `_letterless_to_pictures` (1 page; would turn
+      a heading in large capitals into a picture);
+    - repaired: `_release_oversized` measures a title by its own letters (dvurog 36 lost its first letter);
+    - kept, rare but general: `_furniture_to_text` (a whole page taken for a page number, dvurog 493),
+      `_rows_back_to_text`, `_accents_to_their_letters`, `_contents_entries`.
+    Still to look at: the steps acting on 7-20 pages.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

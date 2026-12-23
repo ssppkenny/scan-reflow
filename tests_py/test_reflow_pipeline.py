@@ -413,41 +413,24 @@ def test_tall_block_inside_a_text_box_is_not_inline():
     assert any(r.kind == "table" for r in layout.regions)
 
 
-def test_frame_pieces_leave_text_lines():
+def test_a_drawing_leaves_the_text_but_a_large_title_stays_whole():
+    from page_segmentation.layout import Region
     from page_segmentation.metrics import PageMetrics
-    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _drop_frame_pieces
+    from page_segmentation.textlayout import _release_oversized
 
     pm = PageMetrics(char_lo=19, char_hi=45, char_h=30, letter_gap=4, word_gap_hi=20, pitch=45)
 
-    def word(*boxes):
-        return Word((min(b[0] for b in boxes), min(b[1] for b in boxes),
-                     max(b[2] for b in boxes), max(b[3] for b in boxes)),
-                    [Glyph(b, []) for b in boxes])
+    def released(region, boxes):
+        boxes = np.array(boxes)
+        regions, owner = _release_oversized([region], np.zeros(len(boxes), int), boxes, pm, (1000, 1000))
+        return [r.kind for r in regions[1:]], owner.tolist()
 
-    def line(*words):
-        return Line((min(w.box[0] for w in words), min(w.box[1] for w in words),
-                     max(w.box[2] for w in words), max(w.box[3] for w in words)),
-                    (0.0, 0.0), 20.0, list(words))
-
-    text = word((850, 100, 870, 125), (872, 100, 892, 125))
-    small = word((850, 200, 865, 216), (867, 200, 882, 216), (884, 200, 899, 216))
-    rule = word((220, 160, 300, 163), (302, 160, 304, 161), (310, 160, 800, 164))
-    stroke = word((806, 95, 811, 170))
-    more = [line(word((850, y, 870, y + 25), (872, y, 892, y + 25))) for y in (250, 295, 340)]
-    lines = [line(stroke, text), line(rule, word((850, 150, 900, 175))), line(small)] + more
-    out = [RegionLayout((220, 95, 900, 365), "text", 0.9, True, lines, 45.0)]
-    _drop_frame_pieces(out, pm)
-    r = out[0]
-    assert r.box[0] == 850
-    assert [len(l.words) for l in r.lines] == [1, 1, 1, 1, 1, 1]
-    assert r.lines[2].words[0] is small  # small letters are not a rule
-    # a long dash starting a line inside the column stays (an em dash in
-    # a small font is wider than the line pitch)
-    dash = word((850, 410, 900, 413))
-    lines2 = lines[2:] + [line(dash, word((920, 400, 960, 425)))]
-    out = [RegionLayout((850, 95, 960, 425), "text", 0.9, True, lines2, 45.0)]
-    _drop_frame_pieces(out, pm)
-    assert out[0].lines[-1].words[0] is dash
+    letters = [(200 + 30 * k, 300, 220 + 30 * k, 330) for k in range(6)]
+    assert released(Region((200, 300, 380, 330), "text", 0.9), letters + [(100, 250, 390, 500)]) == (
+        ["image"], [0] * 6 + [1])
+    # the detector's box misses the first letter of a title in large letters
+    title = [(100 + 90 * k, 300, 180 + 90 * k, 400) for k in range(5)]
+    assert released(Region((190, 300, 540, 400), "paragraph_title", 0.9), title) == ([], [0] * 5)
 
 
 def test_dash_set_apart_stays_in_its_line():
