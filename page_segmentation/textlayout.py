@@ -57,6 +57,7 @@ class Word:
     box: Box
     glyphs: list[Glyph]
     breaks: tuple[int, ...] = ()  # glyph counts before which it may be broken (syllables.py)
+    flush_right: bool = False  # the page number of a contents entry
     own_hyphen: bool = False  # the hyphen it ends with at a line end is part of the word ("что-то")
 
 
@@ -2737,6 +2738,43 @@ def _infer_captions(out: list, pm: PageMetrics) -> None:
                 break
 
 
+def _formula_numbers(out: list) -> dict[int, int]:
+    """The formula each formula number belongs to (both as indices).
+
+    A number ("(1.2)") stands in the row of its formula, beside it and
+    narrower than it, at the edge of the text column. The detector mostly
+    calls it a formula too; it becomes a "formula_number" here.
+    """
+    kinds = ("formula", "formula_number")
+    text = [ln for r in out if r.is_text and _region_kind_is_body(r) for ln in r.lines]
+    if not text:
+        return {}
+    left, right = min(ln.box[0] for ln in text), max(ln.box[2] for ln in text)
+    xh = float(np.median([ln.x_height for ln in text]))
+    of = {}
+    for i, r in enumerate(out):
+        if r.kind not in kinds or r.is_text:
+            continue
+        if min(abs(r.box[2] - right), abs(r.box[0] - left)) > xh:
+            continue
+        cy, w = (r.box[1] + r.box[3]) / 2, r.box[2] - r.box[0]
+        beside = [j for j, f in enumerate(out)
+                  if j != i and f.kind == "formula" and not f.is_text and f.box[1] <= cy <= f.box[3]
+                  and (f.box[2] <= r.box[0] or f.box[0] >= r.box[2]) and f.box[2] - f.box[0] > w]
+        if beside:
+            of[i] = min(beside, key=lambda j: abs((out[j].box[1] + out[j].box[3]) / 2 - cy))
+    of = {i: j for i, j in of.items() if j not in of}
+    for i in of:
+        out[i].kind = "formula_number"
+    return of
+
+
+def _region_kind_is_body(r) -> bool:
+    from page_segmentation.layout import FURNITURE_KINDS
+
+    return r.kind not in FURNITURE_KINDS and r.kind not in CAPTION_KINDS
+
+
 def _order_with_captions(out: list) -> list[int]:
     """Reading order in which every caption directly follows its picture.
 
@@ -2781,6 +2819,9 @@ def _order_with_captions(out: list) -> list[int]:
             owner_of[i] = sides[preferred][1]
         else:
             owner_of[i] = min(sides.values())[1]
+    numbers = _formula_numbers(out)
+    for i, j in numbers.items():
+        owner_of[i] = owner_of.get(j, j)
     units: dict[int, list[int]] = {}
     for i in range(n):
         units.setdefault(owner_of.get(i, i), []).append(i)
@@ -2788,8 +2829,13 @@ def _order_with_captions(out: list) -> list[int]:
     unit_boxes = [_union([out[k].box for k in units[hd]]) for hd in heads]
     is_block = [not out[hd].is_text for hd in heads]
     order = []
+
+    def place(k):  # a formula number follows its formula
+        f = numbers.get(k, k)
+        return out[f].box[1], out[f].box[0], f, k in numbers, out[k].box[1]
+
     for u in xy_cut_order(unit_boxes, is_block):
-        order.extend(sorted(units[heads[u]], key=lambda k: (out[k].box[1], out[k].box[0])))
+        order.extend(sorted(units[heads[u]], key=place))
     return order
 
 
@@ -3041,6 +3087,130 @@ def _title_initials(b: np.ndarray, tall: np.ndarray, m: PageMetrics) -> np.ndarr
     if len(letters) < 2 or letters[:, 3].max() - letters[:, 1].min() > m.pitch + m.char_hi:
         return np.zeros(len(b), dtype=bool)
     return tall & (np.abs(b[:, 3] - np.median(letters[:, 3])) <= m.letter_gap)
+
+
+def _leaders(glyphs: list[Glyph], size: float) -> np.ndarray:
+    """Which glyphs are the row of dots of a contents line: at least four
+    marks smaller than `size` side by side (an ellipsis has three)."""
+    dot = np.array([max(g.box[2] - g.box[0], g.box[3] - g.box[1]) < size for g in glyphs])
+    out = np.zeros(len(glyphs), bool)
+    k = 0
+    while k < len(dot):
+        n = k
+        while n < len(dot) and dot[n]:
+            n += 1
+        if n - k > 3:
+            out[k:n] = True
+        k = max(n, k + 1)
+    return out
+
+
+def _contents_entries(out: list[RegionLayout]) -> None:
+    """Make every entry of a table of contents a region of its own.
+
+    The detector finds the contents ("content") but often as columns: the
+    chapter numbers, the titles, the page numbers. All their lines are put
+    back into rows; a row that does not end at the column of page numbers
+    goes on in the next one. The dots leading to the page number only guide
+    the eye across a wide page and are left out; without them the gaps
+    between the words can be measured.
+    """
+    parts = [r for r in out if r.kind == "content" and r.is_text and r.lines]
+    if not parts:
+        return
+    top, bottom = min(r.box[1] for r in parts), max(r.box[3] for r in parts)
+    own = [ln.box for r in parts for ln in r.lines]
+    for r in out:  # a column of numbers beside it
+        if r.is_text and r.lines and not any(r is q for q in parts) and top <= (r.box[1] + r.box[3]) / 2 <= bottom:
+            beside = [any(min(ln.box[3], b[3]) > max(ln.box[1], b[1]) and (ln.box[0] >= b[2] or ln.box[2] <= b[0])
+                          for b in own) for ln in r.lines]
+            if 2 * sum(beside) > len(beside):
+                parts.append(r)
+    # dots and letters: the Otsu split of the sizes of all marks
+    size = np.array([max(g.box[2] - g.box[0], g.box[3] - g.box[1])
+                     for r in parts for ln in r.lines for wd in ln.words for g in wd.glyphs], dtype=np.float64)
+    split = float(np.exp(otsu_threshold(np.log(np.maximum(size, 1.0)))))
+    if not np.isfinite(split):
+        return
+    xh = float(np.median(size[size >= split]))  # a typical letter
+    lines = sorted((ln for r in parts for ln in r.lines), key=lambda ln: ln.box[1] + ln.box[3])
+    rows: list[list[Line]] = []
+    for ln in lines:
+        if rows:
+            y0, y1 = min(q.box[1] for q in rows[-1]), max(q.box[3] for q in rows[-1])
+            shared = min(y1, ln.box[3]) - max(y0, ln.box[1])
+            if 2 * shared > min(y1 - y0, ln.box[3] - ln.box[1]):
+                rows[-1].append(ln)
+                continue
+        rows.append([ln])
+
+    pieces, rel = [], []  # per row: its line data and the glyph runs between leaders
+    for row in rows:
+        body = max(row, key=lambda ln: ln.box[2] - ln.box[0])
+        runs, whole = [], False  # whole: the last run follows dots, a page number
+        for ln in sorted(row, key=lambda ln: ln.box[0]):
+            gl = [g for wd in ln.words for g in wd.glyphs]
+            lead = _leaders(gl, split)
+            cur: list[Glyph] = []
+            for g, dot in zip(gl, lead):
+                if dot:
+                    runs.append(cur)
+                    cur = []
+                else:
+                    cur.append(g)
+            runs.append(cur)
+            whole = bool(cur) and bool(lead.any())
+        runs = [r for r in runs if r]
+        if not runs:
+            continue
+        gaps = np.sort(np.concatenate([_clear_gaps(np.array([g.box for g in r])) for r in runs])) / xh
+        # the gaps after the chapter number and before the page number are
+        # no word spaces: the two widest of a row do not vote
+        rel.extend(gaps[:-2].tolist())
+        # the line again without its dots, which pull the baseline down
+        gb = np.array([g.box for r in runs for g in r])
+        letter = np.maximum(gb[:, 2] - gb[:, 0], gb[:, 3] - gb[:, 1]) >= split
+        base, height = body.baseline, body.x_height
+        if letter.any():
+            base = _fit_baseline(gb, letter)
+            height = max(_x_height(gb, letter, base), 1.0)
+        pieces.append((base, height, runs, whole))
+    thr = word_gap_threshold(rel)
+    if not pieces or not np.isfinite(thr):
+        return
+
+    made: list[Line] = []
+    for base, height, runs, whole in pieces:
+        words = []
+        for r in runs:
+            if whole and r is runs[-1]:
+                words.append(r)
+                continue
+            cur = [r[0]]
+            for g, gap in zip(r[1:], _clear_gaps(np.array([g.box for g in r]))):
+                if gap > thr * xh:
+                    words.append(cur)
+                    cur = []
+                cur.append(g)
+            words.append(cur)
+        wl = [Word(_union([g.box for g in w]), w) for w in words]
+        made.append(Line(_union([w.box for w in wl]), base, height, wl))
+
+    # the column of page numbers: where the rows with several words end most
+    ends = np.array([ln.box[2] for ln in made], dtype=np.float64)
+    column = max(ends, key=lambda e: ((np.abs(ends - e) <= xh).sum(), e))
+    pitch = float(np.median([r.line_pitch for r in parts]))
+    entries: list[list[Line]] = [[]]
+    for ln in made:
+        entries[-1].append(ln)
+        if abs(ln.box[2] - column) <= xh:
+            ln.words[-1].flush_right = len(ln.words) > 1
+            entries.append([])
+    at = next(i for i, r in enumerate(out) if any(r is q for q in parts))
+    new = [RegionLayout(_union([ln.box for ln in e]), "content", parts[0].score, True, e, pitch)
+           for e in entries if e]
+    rest = [r for r in out[at:] if not any(r is q for q in parts)]
+    out[at:] = new + rest
 
 
 def cut_glyph(word: Word, k: int, x: int, labels: np.ndarray) -> None:
@@ -3372,6 +3542,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _infer_display_lines(out, pm)
     _split_verse_runs(out, pm)
     _unite_blocks(out, pm)
+    _contents_entries(out)
     _part_touching_hyphens(out, labels)
     if any(r.kind == "formula" for r in out):
         from page_segmentation.formulas import formula_rows

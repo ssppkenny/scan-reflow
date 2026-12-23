@@ -59,7 +59,7 @@ def _page_pitch(layout: PageLayout) -> float:
 
 def _word_gaps(lines) -> list[int]:
     return [b.box[0] - a.box[2] for ln in lines for a, b in zip(ln.words, ln.words[1:])
-            if b.box[0] > a.box[2]]
+            if b.box[0] > a.box[2] and not b.flush_right]
 
 
 def _word_space(region: RegionLayout, page_space: float) -> float:
@@ -407,6 +407,8 @@ def _region_class(region: RegionLayout) -> str:
         return "block"
     if region.kind in ("figure_title", "table_title", "chart_title"):
         return "caption"
+    if region.kind == "content":
+        return "entry"  # one entry of a table of contents
     return "note" if region.kind in ("footnote", "aside_text") else "body"
 
 
@@ -496,9 +498,9 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
             flow.append(("block", ri))
             prev_ri = None
             continue
-        if cls == "caption":
-            # a caption is one paragraph of (usually centred) lines
-            flow.append(("para", "caption", [(ri, li) for li in range(len(region.lines))]))
+        if cls in ("caption", "entry"):
+            # one paragraph (a caption's lines are usually centred)
+            flow.append(("para", cls, [(ri, li) for li in range(len(region.lines))]))
             prev_ri = None
             continue
         if cls == "body" and _is_verse(layout, ri, page_space):
@@ -579,6 +581,20 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                 y += block_gap * page_pitch * zoom
             x0, y0, x1, y1 = region.box
             w, h = (x1 - x0) * zoom, (y1 - y0) * zoom
+            before = placements[-1] if placements and placements[-1].word < 0 else None
+            if region.kind == "formula_number" and before is not None and w <= avail:
+                # beside its formula when there is room, else below it; at the edge
+                w, h = max(1, int(round(w))), max(1, int(round(h)))
+                dx = m + avail - w
+                if before.dst[2] + page_space * zoom <= dx:
+                    y = float(before.dst[3])
+                    top = (before.dst[1] + before.dst[3] - h) // 2
+                else:
+                    top = int(y - block_gap / 2 * page_pitch * zoom)
+                placements.append(Placement(ri, -1, -1, region.box, (dx, top, dx + w, top + h)))
+                y = max(y, float(top + h))
+                prev_class, prev_desc = "block", None
+                continue
             if w > avail and region.rows:
                 # break the formula; pieces that still do not fit shrink it all
                 pieces = [q for row in region.rows for q in break_row(row, avail / zoom)]
@@ -617,7 +633,7 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
         # indent: how far the first line starts right of the text column's
         # left edge (the nearest line start of the body text around it)
         indent = max(0.0, (first.box[0] - _column_left(layout, refs[0][0])) * zoom)
-        indent = min(indent, avail / 4)
+        indent = 0.0 if cls == "entry" else min(indent, avail / 4)
         items = []
         for ri, li in refs:
             ln: Line = layout.regions[ri].lines[li]
@@ -679,7 +695,7 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             spaces = len(row) - 1 - joints
             gap = space
             last = k == len(out_lines) - 1
-            if justify and not last and spaces > 0 and cls not in ("verse", "caption"):
+            if justify and not last and spaces > 0 and cls not in ("verse", "caption", "entry"):
                 g = (avail - start - sum(widths) - joints * joint) / spaces
                 if g <= max_stretch * space:
                     gap = g
@@ -699,6 +715,8 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                 ri, li, wi, wd, _ln, dropped, span = it
                 if n:
                     xcur += joint if glued else gap
+                if wd.flush_right:  # the page number of a contents entry
+                    xcur = max(xcur, m + avail - w)
                 top = base - (bl(it) - wd.box[1]) * zoom * sc
                 h = (wd.box[3] - wd.box[1]) * zoom * sc
                 dst = (int(round(xcur)), int(round(top)), int(round(xcur + w)), int(round(top + h)))

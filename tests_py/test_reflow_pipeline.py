@@ -1096,3 +1096,65 @@ def test_words_run_together_are_not_broken():
         pytest.skip("needs tesseract and pyphen")
     assert _syllables("уравнением")
     assert _syllables("уравнениемЛагранжа") == []
+
+
+def test_contents_entries_keep_their_page_numbers():
+    """Two entries as the detector finds them: titles with dots in one box,
+    the page numbers in a column of their own; the first title has two rows."""
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _contents_entries
+
+    n = iter(range(10000))
+
+    def word(x, base, k):
+        gl = [Glyph((x + 18 * i, base - 20, x + 18 * i + 15, base), [next(n)]) for i in range(k)]
+        return Word((x, base - 20, gl[-1].box[2], base), gl)
+
+    def dots(x0, x1, base):
+        gl = [Glyph((x, base - 3, x + 3, base), [next(n)]) for x in range(x0, x1, 14)]
+        return Word((x0, base - 3, gl[-1].box[2], base), gl)
+
+    def line(*ws):
+        b = np.array([w.box for w in ws])
+        base = int(b[:, 3].max())
+        return Line((int(b[:, 0].min()), base - 20, int(b[:, 2].max()), base), (0.0, float(base)), 20.0, list(ws))
+
+    def row(base, *more):
+        return line(word(100, base, 2), word(180, base, 5), word(280, base, 6), word(398, base, 4), *more)
+
+    rows = [row(100), row(140, dots(480, 700, 140)), row(180, dots(480, 700, 180))]
+    numbers = [line(word(800, 140, 2)), line(word(800, 180, 2))]
+    out = [RegionLayout((100, 80, 700, 180), "content", 1.0, True, rows, 40.0),
+           RegionLayout((800, 120, 833, 180), "text", 1.0, True, numbers, 40.0)]
+    _contents_entries(out)
+    assert [len(r.lines) for r in out] == [2, 1]
+    for r in out:
+        last = r.lines[-1].words
+        assert last[-1].flush_right and last[-1].box[0] == 800
+        assert [len(w.glyphs) for w in last] == [2, 5, 6, 4, 2]  # no dots
+    from page_segmentation.textlayout import PageLayout
+
+    res = reflow(PageLayout(900, 300, out), 400)
+    right = [p.dst[2] for p in res.placements if p.src[0] == 800]
+    assert len(right) == 2 and right[0] == right[1] == max(p.dst[2] for p in res.placements)
+
+
+def test_a_formula_number_stays_with_its_formula():
+    from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word, _order_with_captions
+
+    def text(x0, x1, base):
+        wd = Word((x0, base - 20, x1, base), [Glyph((x0, base - 20, x1, base), [base])])
+        return RegionLayout(wd.box, "text", 1.0, True, [Line(wd.box, (0.0, float(base)), 20.0, [wd])], 40.0)
+
+    out = [text(100, 900, 100), RegionLayout((300, 150, 600, 200), "formula", 1.0, False),
+           RegionLayout((840, 165, 900, 185), "formula", 1.0, False), text(100, 400, 250),
+           RegionLayout((300, 300, 600, 330), "formula", 1.0, False), text(100, 900, 380)]
+    order = _order_with_captions(out)
+    assert order == [0, 1, 2, 3, 4, 5]
+    assert [r.kind for r in out].count("formula_number") == 1 and out[2].kind == "formula_number"
+
+    layout = PageLayout(1000, 500, [out[i] for i in order])
+    for width, same_row in ((1000, True), (360, False)):
+        by = {p.region: p.dst for p in reflow(layout, width).placements}
+        assert (by[2][1] < by[1][3]) is same_row
+        assert by[2][2] == width - int(round(0.03 * width))
+        assert by[3][1] >= max(by[1][3], by[2][3])
