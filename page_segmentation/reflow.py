@@ -265,91 +265,109 @@ def _letter_gap(lines: list[Line]) -> float:
 
 def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joint: float,
                zoom: float, hyphen: tuple | None = None, loose: float = np.inf) -> list[list[tuple]]:
-    """Greedy line filling. `items` are ``(region, line, word index, Word,
-    Line, hyphenated, glyph range)``; the result rows hold ``(item, width, scale, glued)``,
-    `glued` marking the second part of a word joined to the part before it
-    by the letter gap `joint` instead of a word space.
+    """Break a paragraph into rows with spaces as even as possible.
 
-    A hyphenated item and the next one are one word: they are joined
-    without the hyphen (unless it is the word's own) when both fit, else broken at the hyphen, else moved
-    to the next row together.
+    `items` are ``(region, line, word index, Word, Line, hyphenated, glyph
+    range)``; the result rows hold ``(item, width, scale, glued)``, `glued`
+    marking the second part of a word joined to the part before it by the
+    letter gap `joint` instead of a word space.
 
-    With a printed `hyphen` to copy, a word that does not fit is broken at a
-    syllable when the row without it would need spaces wider than `loose`
-    natural ones."""
-    items = list(items)
+    All breaks of the paragraph are chosen together (Knuth and Plass 1981):
+    the sum of the squared extra space per word gap, in natural word spaces,
+    is the least possible; the last row costs nothing. A hyphenated item
+    and the next one are one word: inside a row they are joined without the
+    hyphen (unless it is the word's own), at a row's end the hyphen stays.
+    With a printed `hyphen` to copy, words may also be broken at their
+    syllables. A row that ends inside a word costs as much as one whose
+    spaces are `loose` times the natural ones: only a looser row is worth
+    a broken word.
+    """
+    if not items:
+        return []
+    # pieces between two places where a row may end: (item, first glyph, end)
+    pieces: list[tuple[int, int, int]] = []
+    for i, it in enumerate(items):
+        n = len(it[3].glyphs)
+        cuts = [b for b in it[3].breaks if 0 < b < n] if hyphen is not None else []
+        ends = [0, *cuts, n]
+        pieces += [(i, g0, g1) for g0, g1 in zip(ends, ends[1:])]
+    drops = [it[5] and i + 1 < len(items) and not it[3].own_hyphen for i, it in enumerate(items)]
+    joins = [it[5] and i + 1 < len(items) for i, it in enumerate(items)]
+    hyphen_w = (hyphen[3].box[2] - hyphen[3].box[0]) * zoom if hyphen is not None else 0.0
+    broken_cost = (loose - 1.0) ** 2 if np.isfinite(loose) else 0.0
+
+    def width(i, g0, g1):
+        wd = items[i][3]
+        if g0 == 0 and g1 == len(wd.glyphs):
+            return (wd.box[2] - wd.box[0]) * zoom
+        gl = wd.glyphs[g0:g1]
+        return (max(g.box[2] for g in gl) - min(g.box[0] for g in gl)) * zoom
+
+    n = len(pieces)
+    best = [np.inf] * n + [0.0]  # cost of the rows from piece k on
+    end = [n] * n  # the row that starts with piece k ends before this one
+    for a in range(n - 1, -1, -1):
+        room = avail - (start if a == 0 else 0.0)
+        x, spaces = 0.0, 0  # the row's whole words, and the gap after them
+        i0, g0, _ = pieces[a]
+        for b in range(a, n):
+            i, first, g1 = pieces[b]
+            if i != i0:  # the word before is complete
+                prev = items[i0][3]
+                last = len(prev.glyphs) - (1 if drops[i0] and len(prev.glyphs) - g0 > 1 else 0)
+                x += width(i0, g0, last) + (joint if joins[i0] else space)
+                spaces += not joins[i0]
+                i0, g0 = i, first
+            inside = g1 < len(items[i][3].glyphs)
+            w = x + width(i, g0, g1) + (joint + hyphen_w if inside else 0.0)
+            left = room - w
+            if left < -1e-6 and b > a:
+                if x > room:
+                    break
+                continue  # the word's end can need less room than a part with a hyphen
+            if left < -1e-6:
+                cost = 1e6 + (left / space) ** 2 if space > 0 else 1e6  # a piece wider than the row
+            elif b == n - 1:
+                cost = 0.0
+            elif spaces:
+                cost = (left / (spaces * space)) ** 2 if space > 0 else left
+            else:
+                cost = (left / space) ** 2 if left > space else 0.0
+            if inside or joins[i]:
+                cost += broken_cost
+            if cost + best[b + 1] < best[a]:
+                best[a], end[a] = cost + best[b + 1], b + 1
+
     rows: list[list[tuple]] = []
-    cur: list[tuple] = []
-    x, glued, i = start, False, 0
-
-    def width(wd):
-        return (wd.box[2] - wd.box[0]) * zoom
-
-    def syllable(wd, room):
-        """The longest part of `wd` that fits into `room` with a hyphen."""
-        if hyphen is None or not wd.breaks:
-            return None
-        x0 = wd.box[0]
-        fits = [n for n in wd.breaks
-                if (max(g.box[2] for g in wd.glyphs[:n]) - x0) * zoom + joint + width(hyphen[3]) <= room]
-        return max(fits) if fits else None
-
-    def is_loose():
-        spaces = sum(1 for r in cur[1:] if not r[3])
-        return spaces == 0 or (avail - x) / spaces + space > loose * space
-
-    def break_row(it, n, lead, glued):
-        """End the row with the first `n` glyphs of the item; returns the rest."""
-        head, tail = _split_item(it, n)
-        cur.append((head, width(head[3]), 1.0, glued))
-        cur.append((hyphen, width(hyphen[3]), 1.0, True))
-        rows.append(cur)
-        return tail
-
-    while i < len(items):
-        it = items[i]
-        w, sc = width(it[3]), 1.0
-        if w > avail:  # a single word wider than the page: shrink it
-            w, sc = float(avail), avail / w
-        lead = joint if glued else space if cur else 0.0
-        joins = it[5] and i + 1 < len(items)
-        if joins:
-            # "что-" + "то": joined with the hyphen, it belongs to the word
-            keep = it[3].own_hyphen
-            part = it[3] if keep else _without_last_glyph(it[3])
-            if x + lead + width(part) + joint + width(items[i + 1][3]) <= avail:
-                cur.append((it[:3] + (part, it[4], not keep) + it[6:], width(part), 1.0, glued))
-                x += lead + width(part)
-                glued = True
-                i += 1
-                continue
-            # both halves do not fit: as much of the second one as does
-            n = syllable(items[i + 1][3], avail - x - lead - width(part) - joint)
-            if n is not None:
-                cur.append((it[:3] + (part, it[4], not keep) + it[6:], width(part), 1.0, glued))
-                items[i + 1] = break_row(items[i + 1], n, joint, True)
-                cur, x, glued = [], 0.0, False
-                i += 1
-                continue
-        if x + lead + width(it[3]) > avail and (not cur or is_loose()):
-            n = syllable(it[3], avail - x - lead)
-            if n is not None:
-                items[i] = break_row(it, n, lead, glued)
-                cur, x, glued = [], 0.0, False
-                continue
-        if cur and x + lead + w > avail:
-            rows.append(cur)
-            cur, x, glued = [], 0.0, False
-            continue  # the same item on a new row
-        cur.append((it[:5] + (False,) + it[6:], w, sc, glued))
-        x += lead + w
-        glued = False
-        i += 1
-        if joins:  # broken at its hyphen: the rest starts the next row
-            rows.append(cur)
-            cur, x = [], 0.0
-    if cur:
-        rows.append(cur)
+    a = 0
+    while a < n:
+        b, row, glued = end[a], [], False
+        room = avail - (start if a == 0 else 0.0)
+        k = a
+        while k < b:
+            i, g0, g1 = pieces[k]
+            while k + 1 < b and pieces[k + 1][0] == i:
+                k += 1
+                g1 = pieces[k][2]
+            it, whole = items[i], len(items[i][3].glyphs)
+            if g1 < whole:
+                it = _split_item(it, g1)[0]
+            if g0 > 0:
+                it = _split_item(it, g0)[1]
+            joined = joins[i] and g1 == whole and k + 1 < b
+            dropped = joined and drops[i] and len(it[3].glyphs) > 1
+            wd = _without_last_glyph(it[3]) if dropped else it[3]
+            w = (wd.box[2] - wd.box[0]) * zoom
+            sc = 1.0
+            if not row and k + 1 == b and w > room:  # wider than the row: shrink it
+                w, sc = float(room), room / w
+            row.append((it[:3] + (wd, it[4], dropped) + it[6:], w, sc, glued))
+            if g1 < whole:
+                row.append((hyphen, hyphen_w, 1.0, True))
+            glued = joined
+            k += 1
+        rows.append(row)
+        a = b
     return rows
 
 

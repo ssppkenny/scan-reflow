@@ -196,7 +196,7 @@ class BookSession:
         """Read the page's words once, for breaking them at syllables."""
         if self.syllables and not a.syllables_read:
             a.syllables_read = True
-            _syllables.set_breaks(a.layout, _syllables.read_characters(a.image))
+            _syllables.set_breaks(a.layout, _syllables.read_characters(a.image), a.labels)
 
     def reflow(self, a: PageAnalysis, width: int, zoom: float,
                include_furniture: bool = False) -> tuple[ReflowResult, np.ndarray]:

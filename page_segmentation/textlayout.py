@@ -3043,6 +3043,69 @@ def _title_initials(b: np.ndarray, tall: np.ndarray, m: PageMetrics) -> np.ndarr
     return tall & (np.abs(b[:, 3] - np.median(letters[:, 3])) <= m.letter_gap)
 
 
+def cut_glyph(word: Word, k: int, x: int, labels: np.ndarray) -> None:
+    """Cut glyph `k` of `word` in two at the page column `x`; the right part
+    gets a new label in `labels`."""
+    g = word.glyphs[k]
+    x0, y0, x1, y1 = (int(v) for v in g.box)
+    crop = labels[y0:y1, x0:x1]
+    mask = np.isin(crop, [c + 1 for c in g.components])
+    new = int(labels.max()) + 1
+    parts = []
+    for lo, hi in ((0, x - x0), (x - x0, x1 - x0)):
+        ys, xs = np.nonzero(mask[:, lo:hi])
+        parts.append((x0 + lo + int(xs.min()), y0 + int(ys.min()), x0 + lo + int(xs.max()) + 1, y0 + int(ys.max()) + 1))
+    right = crop[:, x - x0:]
+    right[mask[:, x - x0:]] = new
+    left = [c for c in g.components if (crop == c + 1).any()]
+    word.glyphs[k:k + 1] = [Glyph(parts[0], left), Glyph(parts[1], [new - 1])]
+
+
+def _part_touching_hyphens(out: list[RegionLayout], labels: np.ndarray) -> None:
+    """Separate a line-end hyphen that touches the letter before it ("б-").
+
+    In small or heavy print both are one component, and the hyphen would
+    stay inside the word when its halves are joined. The free-standing
+    line-end hyphens of the page say how long and how thick one is; without
+    any there is nothing to compare with. The hyphen's pixels get a new
+    label in `labels`.
+    """
+    from page_segmentation.reflow import ends_with_hyphen
+
+    lines = [ln for r in out if r.is_text for ln in r.lines if ln.words]
+    known = [(ln.words[-1].glyphs[-1].box, ln.x_height) for ln in lines if ends_with_hyphen(ln)]
+    if not known:
+        return
+    length = float(np.median([(b[2] - b[0]) / xh for b, xh in known]))
+    thick = float(np.median([(b[3] - b[1]) / xh for b, xh in known]))
+    for ln in lines:
+        wd = ln.words[-1]
+        g = wd.glyphs[-1]
+        x0, y0, x1, y1 = (int(v) for v in g.box)
+        # a letter and a hyphen: wider than the hyphen by half an x-height
+        if x1 - x0 < (length + 0.5) * ln.x_height:
+            continue
+        crop = labels[y0:y1, x0:x1]
+        mask = np.isin(crop, [c + 1 for c in g.components])
+        cols = mask.any(axis=0)
+        top = mask.argmax(axis=0) + y0
+        bottom = y1 - mask[::-1].argmax(axis=0)
+        x = np.arange(x0, x1)
+        middle = (ln.baseline_at(x) - (top + bottom) / 2) / ln.x_height
+        # columns that hold nothing but a mark as thick as a hyphen, at its height
+        flat = cols & (bottom - top < (thick + length) / 2 * ln.x_height) & (middle >= 0.25) & (middle <= 0.75)
+
+        def run(f):  # length of the flat run at the end
+            return len(f) if f.all() else int((~f[::-1]).argmax())
+
+        n = run(flat)
+        # the letter hides a part of the hyphen, but less than half; a sign
+        # with the same arm on its other side is a plus or an arrow
+        if not length / 2 <= n / ln.x_height <= 1.5 * length or run(flat[::-1]) >= n / 2:
+            continue
+        cut_glyph(wd, len(wd.glyphs) - 1, x1 - n, labels)
+
+
 def analyze_page(gray: np.ndarray, regions: list[Region],
                  second_pass: bool = False) -> tuple[PageLayout, np.ndarray]:
     """Build the :class:`PageLayout` of a (straightened) page.
@@ -3309,6 +3372,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _infer_display_lines(out, pm)
     _split_verse_runs(out, pm)
     _unite_blocks(out, pm)
+    _part_touching_hyphens(out, labels)
     if any(r.kind == "formula" for r in out):
         from page_segmentation.formulas import formula_rows
 

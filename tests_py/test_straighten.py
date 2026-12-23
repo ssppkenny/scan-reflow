@@ -151,3 +151,32 @@ def test_segment_page_with_straighten(warped_page):
 
 def test_segment_page_straighten_false_by_default(warped_page):
     assert segment_page(warped_page)
+
+
+def _index_line(y, x0, x1, bend):
+    xs = np.arange(x0, x1, 20.0)
+    u = (xs - 700.0) / 600.0
+    ys = y + bend * ((xs - x0) / (x1 - x0)) ** 2
+    a, b, y0 = np.polyfit(u, ys, 2)
+    return float(y0), float(a), float(b), xs, ys, u
+
+
+def test_curves_of_single_lines_are_not_the_pages():
+    from page_segmentation.straighten import _lines_agree
+
+    rng = np.random.default_rng(1)
+    curl = [_index_line(100 + 50 * k, 100, 1300, 12.0) for k in range(12)]
+    noise = [_index_line(100 + 50 * k, 100, 550, float(v)) for k, v in enumerate(rng.normal(0, 6, 12))]
+    assert _lines_agree(curl)
+    assert not _lines_agree(noise)
+
+
+def test_a_line_does_not_bend_the_other_column():
+    from page_segmentation.straighten import _shared_displacement
+
+    lines = [_index_line(100 + 50 * k, 100, 550, 10.0) for k in range(3)]
+    lines += [_index_line(110 + 50 * k, 800, 1300, 0.0) for k in range(3)]
+    u = (np.arange(0, 1400) - 700.0) / 600.0
+    D = _shared_displacement(lines, u, np.arange(0, 300.0), 0.0)
+    assert abs(D[:, 820:1280]).max() < 0.1
+    assert abs(D).max() < 11

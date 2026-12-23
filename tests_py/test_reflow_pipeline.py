@@ -1043,3 +1043,56 @@ def test_a_words_own_hyphen_stays_when_its_halves_are_joined():
     a, b = reflow(layout, 1000).placements[1:3]
     assert not a.hyphen_dropped and a.dst[3] == b.dst[3]
     assert 0 <= b.dst[0] - a.dst[2] <= 3
+
+
+def _touching(x_letter, x_mark, arm=False):
+    """A label map with a letter whose component also holds the mark after it."""
+    labels = np.zeros((60, 200), np.int32)
+    labels[20:40, x_letter:x_letter + 20] = 1
+    labels[28:32, x_letter + 20:x_mark] = 1
+    if arm:  # the same mark on the left: a plus
+        labels[28:32, x_letter - 12:x_letter] = 1
+    return labels
+
+
+@pytest.mark.parametrize("arm", [False, True])
+def test_a_hyphen_touching_its_letter_is_parted(arm):
+    from page_segmentation.reflow import ends_with_hyphen
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _part_touching_hyphens
+
+    labels = _touching(60, 92, arm)
+    labels[24:28, 150:162] = 2  # the free-standing hyphen that shows the size
+    x0 = 48 if arm else 60
+    joined = Word((x0, 20, 92, 40), [Glyph((x0, 20, 92, 40), [0])])
+    free = Word((130, 20, 162, 40), [Glyph((130, 20, 148, 40), [2]), Glyph((150, 28, 162, 32), [1])])
+    lines = [Line(w.box, (0.0, 40.0), 20.0, [w]) for w in (joined, free)]
+    _part_touching_hyphens([RegionLayout((0, 0, 200, 60), "text", 1.0, True, lines, 50.0)], labels)
+    assert ends_with_hyphen(lines[0]) is not arm
+    if not arm:
+        assert joined.glyphs[0].box == (60, 20, 80, 40) and joined.glyphs[1].box == (80, 28, 92, 32)
+        assert set(np.unique(labels[28:32, 80:92])) == {joined.glyphs[1].components[0] + 1}
+
+
+def test_row_breaks_are_chosen_for_the_whole_paragraph():
+    from page_segmentation.reflow import _fill_rows
+    from page_segmentation.textlayout import Glyph, Line, Word
+
+    def items(widths):
+        out = []
+        for k, w in enumerate(widths):
+            wd = Word((0, 0, w, 20), [Glyph((0, 0, w, 20), [k])])
+            out.append((0, 0, k, wd, Line(wd.box, (0.0, 20.0), 20.0, [wd]), False, (0, 1)))
+        return out
+
+    # filled one by one: 30 20 20 | 50 | 60 20 | 10, with a row of one short word
+    rows = _fill_rows(items([30, 20, 20, 50, 60, 20, 10]), 90.0, 0.0, 10.0, 1.0, 1.0)
+    assert [[int(r[1]) for r in row] for row in rows] == [[30, 20], [20, 50], [60, 20], [10]]
+
+
+def test_words_run_together_are_not_broken():
+    from page_segmentation.syllables import _syllables, available
+
+    if not available():
+        pytest.skip("needs tesseract and pyphen")
+    assert _syllables("уравнением")
+    assert _syllables("уравнениемЛагранжа") == []

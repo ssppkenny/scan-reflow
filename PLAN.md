@@ -342,9 +342,26 @@ Next, in this order:
     `syllables.is_own_hyphen` with the word list of Tesseract's language file (`pixi run get-words` ->
     models/words/ru.txt, not in git); without the list all halves are joined as before. Words with a hyphen
     inside are broken at the syllables of their parts. Left: compounds not in the list ("камни-снаряды").
+40d. (done, baselines saved 2026-12-23: loose rows functions 829, archimedes 359, dvurog 666; were 1133, 864, 1669)
+    After the blind test of functions, general fixes: the dewarp needs neighbouring lines to agree
+    (leave-one-out, `_lines_agree`) and no line bends a column it does not reach; hyphens that touch their letter
+    are parted (`_part_touching_hyphens`); touching letters are cut at syllable ends (`_part_letters`); all row
+    breaks of a paragraph are chosen together (Knuth-Plass, `_fill_rows`).
+    Left: contents pages (functions 3, 4: words run together, leaders, columns of numbers), formula numbers,
+    two-column index (functions 142), inline matrix (functions 26), no hyphen to copy (functions 23), footnote rule
+    lost on archimedes 263, reading-order check.
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
 false lost text (dvurog 394, 248, 153).
+
+## Which book is for what (2026-12-23, against overfitting)
+- Learning (errors may be looked at and fixed): archimedes, dvurog and, since its blind test, functions.
+- Later test: Journey (a few pages were seen early on; no recent rule comes from it).
+- Final test: **littlewood.djvu. Do not open, render or run any check on it** until the rules are finished;
+  its first run is the honest score, with no code changed before it is reported.
+- dvurog1 is another scan of dvurog: it tests scan quality only.
+- A new rule has to help in more than one book. Blind score of functions at `3ffd2e2`: lost 20, torn 6,
+  merges 40, loose rows 1133 of 4619, shrunk or cut 58 (143 pages).

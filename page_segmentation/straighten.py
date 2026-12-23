@@ -331,19 +331,83 @@ def _dewarp_displacement(
         (y0, a if d >= 2 else 0.0, b if d >= 1 else 0.0, *rest)
         for (y0, a, b, *rest), d in ((ln, _supported_degree([ln])) for ln in accepted)
     ]
+    if not _lines_agree(accepted):
+        return None
     H, W = gray.shape
+    u = (np.arange(W) - float(xc)) / float(span)
+    D = _shared_displacement(accepted, u, np.arange(H, dtype=np.float64), _mh / float(span))
+    return None if D is None else (D, len(accepted))
+
+
+def _shared_displacement(lines, u: np.ndarray, rows: np.ndarray, margin: float) -> np.ndarray | None:
+    """Displacement at `rows` and the columns `u`, from the fitted lines.
+
+    A line tells how the page bends only where it has letters: at each
+    column the lines that reach it (and the letter at its end, `margin`) are
+    interpolated. A curve is never extended over the rest of the page (the
+    lines of one column say nothing about the other); columns no line
+    reaches take the nearest one that has any.
+    """
+    lo = np.array([entry[5].min() for entry in lines])
+    hi = np.array([entry[5].max() for entry in lines])
+    # displacement of a line: 0 at its point nearest to the page's middle
+    mid = np.clip(0.0, lo, hi)
+    A, B = (np.array([entry[k] for entry in lines]) for k in (1, 2))
+    offset = A * mid**2 + B * mid
+    y_mid = np.array([entry[0] for entry in lines]) + offset
+    order = np.argsort(y_mid, kind="stable")
+    D = np.zeros((len(rows), len(u)), np.float32)
+    reached = np.zeros(len(u), bool)
+    for x, v in enumerate(u):
+        k = order[(lo[order] - margin <= v) & (v <= hi[order] + margin)]
+        if len(k):
+            reached[x] = True
+            t = np.clip(v, lo[k], hi[k])
+            D[:, x] = np.interp(rows, y_mid[k], A[k] * t**2 + B[k] * t - offset[k])
+    at = np.nonzero(reached)[0]
+    if len(at) == 0:
+        return None
+    return D[:, at[np.abs(np.arange(len(u))[:, None] - at[None, :]).argmin(axis=1)]]
+
+
+def _lines_agree(lines) -> bool:
+    """Is the curvature a property of the page?
+
+    A curled sheet bends neighbouring lines alike, so the other lines
+    predict the shape of each one better than a straight line does. On a
+    flat page the fitted curves are the noise of single lines (a dash or a
+    descender at the end) and predict nothing. Most lines have to gain, and
+    all together.
+    """
+    gains, straight, bent = 0, 0.0, 0.0
+    for i, (y0, _a, _b, _xs, ys, u) in enumerate(lines):
+        others = lines[:i] + lines[i + 1:]
+        D = _shared_displacement(others, u, np.array([float(np.median(ys))]), 0.0)
+        if D is None:
+            return False
+        rest = ys - D[0]
+        flat_ss, bent_ss = float(((ys - ys.mean()) ** 2).sum()), float(((rest - rest.mean()) ** 2).sum())
+        gains += bent_ss < flat_ss
+        straight += flat_ss
+        bent += bent_ss
+    return 2 * gains > len(lines) and bent < straight
+
+
+def _dewarped(img: np.ndarray, probe: np.ndarray) -> tuple[np.ndarray, int] | None:
+    """`img` with the curvature measured on `probe` removed, and the number
+    of lines used; None when the page is better left as it is.
+
+    A correction that folds the page (rows change their order) is no
+    curvature of paper."""
+    plan = _dewarp_displacement(probe)
+    if plan is None:
+        return None
+    D, lines_used = plan
+    if float(np.diff(D, axis=0).min(initial=0.0)) <= -1.0:
+        return None
+    H, W = img.shape
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    # only as far as the fitted lines reach: beyond them (another column, a
-    # caption beside a picture) the correction is held constant, never
-    # extrapolated
-    u_lo = max(-1.0, min(float(entry[5].min()) for entry in accepted))
-    u_hi = min(1.0, max(float(entry[5].max()) for entry in accepted))
-    u = np.clip((xx - float(xc)) / float(span), u_lo, u_hi).astype(np.float32)
-    rows = np.arange(H, dtype=np.float64)
-    Y0 = np.array([entry[0] for entry in accepted])
-    a_y = np.interp(rows, Y0, [entry[1] for entry in accepted]).astype(np.float32)[:, None]
-    b_y = np.interp(rows, Y0, [entry[2] for entry in accepted]).astype(np.float32)[:, None]
-    return (a_y * u**2 + b_y * u).astype(np.float32), len(accepted)
+    return cv2.remap(img, xx, yy + D, cv2.INTER_CUBIC, borderValue=255), lines_used
 
 
 def dewarp(image: np.ndarray) -> tuple[np.ndarray, bool, int]:
@@ -354,14 +418,8 @@ def dewarp(image: np.ndarray) -> tuple[np.ndarray, bool, int]:
     ``dewarped=False`` and ``lines_used=0``.
     """
     gray = _to_grayscale(image)
-    plan = _dewarp_displacement(gray)
-    if plan is None:
-        return gray, False, 0
-    D, lines_used = plan
-    H, W = gray.shape
-    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    out = cv2.remap(gray, xx, yy + D, cv2.INTER_CUBIC, borderValue=255)
-    return out, True, lines_used
+    done = _dewarped(gray, gray)
+    return (gray, False, 0) if done is None else (done[0], True, done[1])
 
 
 def line_curvature(image: np.ndarray) -> list[float]:
@@ -449,12 +507,9 @@ def straighten_page(
         if text_boxes is None:
             img, dewarped, lines_used = dewarp(img)
         else:
-            plan = _dewarp_displacement(probe)
-            if plan is not None:
-                D, lines_used = plan
-                H, W = img.shape
-                yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-                img = cv2.remap(img, xx, yy + D, cv2.INTER_CUBIC, borderValue=255)
+            done = _dewarped(img, probe)
+            if done is not None:
+                img, lines_used = done
                 dewarped = True
     return StraightenResult(
         image=img,

@@ -101,6 +101,8 @@ def _syllables(word: str) -> list[int]:
             out += [start + p for p in _syllables(part)]
             start += len(part) + 1
         return out
+    if any(a.islower() and b.isupper() for a, b in zip(word, word[1:])):
+        return []  # two words run together
     for script, pattern in (("cyrillic", _CYRILLIC), ("latin", _LATIN)):
         if pattern.fullmatch(word):
             return [int(p) for p in _patterns(PATTERNS[script]).positions(word.lower())]
@@ -121,12 +123,35 @@ def _gap_at(word: Word, left, right) -> int | None:
     return n if lo < end and start < hi and abs(start - end) < hi - lo else None
 
 
-def set_breaks(layout: PageLayout, characters) -> int:
+def _part_letters(word: Word, left, right, labels: np.ndarray, x_height: float) -> bool:
+    """Cut the glyph that holds two touching letters between them, where
+    their ink is thinnest; False when it is no thin joint."""
+    from page_segmentation.textlayout import cut_glyph
+
+    lo, hi = (left[0] + left[2]) / 2, (right[0] + right[2]) / 2  # the letters' centres
+    for k, g in enumerate(word.glyphs):
+        x0, y0, x1, y1 = (int(v) for v in g.box)
+        a, b = int(np.ceil(lo)) - x0, int(hi) - x0
+        if a <= 0 or b >= x1 - x0 or a >= b:
+            continue
+        ink = np.isin(labels[y0:y1, x0:x1], [c + 1 for c in g.components]).sum(axis=0)
+        # the thinnest column, nearest to where the reader saw the letters part
+        at = np.arange(a, b)
+        x = min(at, key=lambda c: (ink[c], abs(c + x0 - (left[2] + right[0]) / 2)))
+        if ink[x] >= x_height / 2 or not ink[:x].any() or not ink[x:].any():
+            return False
+        cut_glyph(word, k, x0 + int(x), labels)
+        return True
+    return False
+
+
+def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None) -> int:
     """Fill ``Word.breaks`` and ``Word.own_hyphen`` of the text words of
     `layout`; returns the number of breaks.
 
     A word hyphenated at a printed line end is read together with its other
-    half on the next line: patterns applied to half a word go wrong.
+    half on the next line: patterns applied to half a word go wrong. With
+    the page's `labels`, letters that touch at a syllable's end are parted.
     """
     from page_segmentation.reflow import ends_with_hyphen
 
@@ -146,6 +171,11 @@ def set_breaks(layout: PageLayout, characters) -> int:
             got.pop(0)
         while got and not got[-1][0].isalpha():
             got.pop()
+        # a speck read as punctuation inside a word ("от,вечал"): only when
+        # the letters alone are a known word, else two words were run together
+        plain = [g for g in got if g[0].isalpha()]
+        if len(plain) < len(got) and "".join(c for c, _ in plain).lower() in _words():
+            got = plain
         return got if all(len(c) == 1 for c, _ in got) else []
 
     for r in layout.regions:
@@ -174,6 +204,12 @@ def set_breaks(layout: PageLayout, characters) -> int:
                     at = _syllables("".join(spelled))
                 start = 0
                 for word, p in parts:
+                    if labels is not None and word.glyphs:
+                        for i in at:
+                            if start < i < start + len(p):
+                                pair = p[i - start - 1][1], p[i - start][1]
+                                if _gap_at(word, *pair) is None:
+                                    _part_letters(word, *pair, labels, ln.x_height)
                     found = (_gap_at(word, p[i - start - 1][1], p[i - start][1])
                              for i in at if start < i < start + len(p))
                     word.breaks = tuple(sorted({g for g in found if g is not None}))
