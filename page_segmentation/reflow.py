@@ -235,6 +235,7 @@ def _split_item(it: tuple, n: int) -> tuple[tuple, tuple]:
 
     head = part(wd.glyphs[:n], ())
     tail = part(wd.glyphs[n:], tuple(b - n for b in wd.breaks if b > n))
+    tail.own_hyphen = wd.own_hyphen
     return ((ri, li, wi, head, ln, False, (g0, g0 + n)),
             (ri, li, wi, tail, ln, hyphenated, (g0 + n, g1)))
 
@@ -270,7 +271,7 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
     by the letter gap `joint` instead of a word space.
 
     A hyphenated item and the next one are one word: they are joined
-    without the hyphen when both fit, else broken at the hyphen, else moved
+    without the hyphen (unless it is the word's own) when both fit, else broken at the hyphen, else moved
     to the next row together.
 
     With a printed `hyphen` to copy, a word that does not fit is broken at a
@@ -313,9 +314,11 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
         lead = joint if glued else space if cur else 0.0
         joins = it[5] and i + 1 < len(items)
         if joins:
-            part = _without_last_glyph(it[3])
+            # "что-" + "то": joined with the hyphen, it belongs to the word
+            keep = it[3].own_hyphen
+            part = it[3] if keep else _without_last_glyph(it[3])
             if x + lead + width(part) + joint + width(items[i + 1][3]) <= avail:
-                cur.append((it[:3] + (part,) + it[4:], width(part), 1.0, glued))
+                cur.append((it[:3] + (part, it[4], not keep) + it[6:], width(part), 1.0, glued))
                 x += lead + width(part)
                 glued = True
                 i += 1
@@ -323,7 +326,7 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
             # both halves do not fit: as much of the second one as does
             n = syllable(items[i + 1][3], avail - x - lead - width(part) - joint)
             if n is not None:
-                cur.append((it[:3] + (part,) + it[4:], width(part), 1.0, glued))
+                cur.append((it[:3] + (part, it[4], not keep) + it[6:], width(part), 1.0, glued))
                 items[i + 1] = break_row(items[i + 1], n, joint, True)
                 cur, x, glued = [], 0.0, False
                 i += 1

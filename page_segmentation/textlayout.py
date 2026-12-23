@@ -57,6 +57,7 @@ class Word:
     box: Box
     glyphs: list[Glyph]
     breaks: tuple[int, ...] = ()  # glyph counts before which it may be broken (syllables.py)
+    own_hyphen: bool = False  # the hyphen it ends with at a line end is part of the word ("что-то")
 
 
 @dataclass

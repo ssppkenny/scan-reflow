@@ -17,6 +17,7 @@ app = "python app/main.py"
 check-epub = "python tools/check_epub.py"
 check-lost = "python tools/check_lost.py"
 check-neighbours = "python tools/check_neighbours.py"
+get-words = "python tools/get_words.py"
 check-phone = "python tools/check_phone.py"
 check-all = "python tools/check_all.py"
 # Layout model for the app (PP-DocLayout-S ONNX, Apache-2.0), checksum-verified

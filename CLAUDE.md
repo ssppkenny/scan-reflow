@@ -119,4 +119,5 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   shrunk words and formulas, and ink off the screen; report in `reports/phone_check/`.
 - Syllable breaking (2026-12-23): `page_segmentation/syllables.py`, needs `tesseract` with
   rus+eng (Homebrew, on PATH; not a pixi dep) and `pyphen` (pixi). Without them the reflow
-  works as before. `BookSession(..., syllables=True)` turns it on (app, check-phone).
+  works as before. The word list for real hyphens ("что-то") is made by
+  `pixi run get-words` (models/words/ru.txt, not in git). `BookSession(..., syllables=True)` turns it on (app, check-phone).

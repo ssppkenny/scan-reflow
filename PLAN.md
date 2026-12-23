@@ -338,6 +338,10 @@ Next, in this order:
     fractions; best place: between two formulas, then before "=", then "+"/"-" outside brackets, then
     inside. `RegionLayout.rows` holds the rows and places, `reflow` uses them. Left: tables, formulas
     that are one big root, text taken for a formula (archimedes 266, 285).
+40c. (done, baseline saved 2026-12-23: loose rows 864 and 1669) A word's own hyphen at a line end stays ("что-то", "все-таки"):
+    `syllables.is_own_hyphen` with the word list of Tesseract's language file (`pixi run get-words` ->
+    models/words/ru.txt, not in git); without the list all halves are joined as before. Words with a hyphen
+    inside are broken at the syllables of their parts. Left: compounds not in the list ("камни-снаряды").
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
 41. Reading-order breaks (Clausner 2013).

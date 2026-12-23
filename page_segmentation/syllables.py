@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -27,6 +28,10 @@ __all__ = ["available", "read_characters", "set_breaks"]
 # script -> hyphenation patterns; the page is read in both languages at once
 PATTERNS = {"cyrillic": "ru_RU", "latin": "en_US"}
 TESSERACT_LANGUAGES = "rus+eng"
+WORDS = Path(__file__).resolve().parent.parent / "models" / "words" / "ru.txt"  # pixi run get-words
+# Russian spelling: these are always joined to a word by a hyphen
+PARTICLES = frozenset({"то", "либо", "нибудь", "таки", "ка"})
+PREFIXES = frozenset({"кое", "кой", "во", "по"})
 _CYRILLIC, _LATIN = re.compile("[а-яё]+", re.I), re.compile("[a-z]+", re.I)
 _CHAR = re.compile(r"x_bboxes (\d+) (\d+) (\d+) (\d+); x_conf [\d.]+'>([^<]*)<")
 
@@ -61,8 +66,41 @@ def _patterns(name: str):
     return pyphen.Pyphen(lang=name)
 
 
+@lru_cache(maxsize=1)
+def _words() -> dict[str, int]:
+    """Known words with the number of ways each is listed (empty without the list)."""
+    if not WORDS.exists():
+        return {}
+    lines = WORDS.read_text(encoding="utf-8").splitlines()
+    return {w: int(n) for w, n in (ln.rsplit(" ", 1) for ln in lines)}
+
+
+def is_own_hyphen(left: str, right: str, words: dict[str, int] | None = None) -> bool:
+    """Does the hyphen between two line halves belong to the word?
+
+    The spelling listed in more ways is the common one ("все-таки", but
+    "поэтому"). In a tie, and for a common word with a particle ("взгляните-ка"),
+    the particles and prefixes that take a hyphen decide. An unknown word
+    was hyphenated by the printer: nearly all line-end hyphens are.
+    """
+    words = _words() if words is None else words
+    left, right = left.lower(), right.lower()
+    apart, joined = words.get(f"{left}-{right}", 0), words.get(left + right, 0)
+    if apart != joined:
+        return apart > joined
+    if apart:
+        return right in PARTICLES or left in PREFIXES
+    return right in PARTICLES and words.get(left, 0) >= 2  # a rare entry may be a piece of a word
+
+
 def _syllables(word: str) -> list[int]:
     """Letter positions where `word` may be broken."""
+    if "-" in word:  # each part on its own; not at the hyphen, it would get a second one
+        out, start = [], 0
+        for part in word.split("-"):
+            out += [start + p for p in _syllables(part)]
+            start += len(part) + 1
+        return out
     for script, pattern in (("cyrillic", _CYRILLIC), ("latin", _LATIN)):
         if pattern.fullmatch(word):
             return [int(p) for p in _patterns(PATTERNS[script]).positions(word.lower())]
@@ -84,7 +122,8 @@ def _gap_at(word: Word, left, right) -> int | None:
 
 
 def set_breaks(layout: PageLayout, characters) -> int:
-    """Fill ``Word.breaks`` of the text words of `layout`; returns their number.
+    """Fill ``Word.breaks`` and ``Word.own_hyphen`` of the text words of
+    `layout`; returns the number of breaks.
 
     A word hyphenated at a printed line end is read together with its other
     half on the next line: patterns applied to half a word go wrong.
@@ -116,7 +155,7 @@ def set_breaks(layout: PageLayout, characters) -> int:
         for ln in r.lines:
             cut = ends_with_hyphen(ln)
             for n, w in enumerate(ln.words):
-                w.breaks = ()
+                w.breaks, w.own_hyphen = (), False
                 got = letters(w)
                 if cut and n == len(ln.words) - 1:
                     # (a line of one hyphenated word: three pieces, left alone)
@@ -127,7 +166,12 @@ def set_breaks(layout: PageLayout, characters) -> int:
                     parts.insert(0, halves)
                 if not all(p[1] for p in parts):
                     continue
-                at = _syllables("".join(c for _, p in parts for c, _ in p))
+                spelled = ["".join(c for c, _ in p) for _, p in parts]
+                if len(parts) == 2 and is_own_hyphen(*spelled):
+                    parts[0][0].own_hyphen = True
+                    at = _syllables(spelled[0]) + [len(spelled[0]) + i for i in _syllables(spelled[1])]
+                else:
+                    at = _syllables("".join(spelled))
                 start = 0
                 for word, p in parts:
                     found = (_gap_at(word, p[i - start - 1][1], p[i - start][1])

@@ -1023,3 +1023,23 @@ def test_wide_formula_is_broken_and_loses_nothing():
     assert all(a[2] == b[0] for a, b in zip(src, src[1:]))  # the pieces join
     assert all(p.dst[2] - p.dst[0] == p.src[2] - p.src[0] for p in res.placements)  # full size
     assert len(reflow(layout, 900).placements) == 1  # it fits: untouched
+
+
+@pytest.mark.parametrize("left,right,own", [
+    ("все", "таки", True), ("по", "этому", False), ("по", "моему", True), ("что", "бы", False),
+    ("взгляните", "ка", True), ("руч", "ка", False), ("квад", "ратуры", False), ("четвер", "то", False), ("радиус", "вектор", True)])
+def test_word_list_tells_a_words_own_hyphen(left, right, own):
+    from page_segmentation.syllables import is_own_hyphen
+
+    words = {"все-таки": 3, "всетаки": 2, "по-этому": 2, "поэтому": 3, "по-моему": 3, "помоему": 3, "что-бы": 3,
+             "чтобы": 3, "взгляните": 3, "четвер": 1, "ручка": 3, "радиус-вектор": 1}
+    assert is_own_hyphen(left, right, words) is own
+    assert is_own_hyphen(left, right, {}) is False  # no list: joined, as before
+
+
+def test_a_words_own_hyphen_stays_when_its_halves_are_joined():
+    layout = _hyphen_layout(HYPHEN)
+    layout.regions[0].lines[0].words[-1].own_hyphen = True
+    a, b = reflow(layout, 1000).placements[1:3]
+    assert not a.hyphen_dropped and a.dst[3] == b.dst[3]
+    assert 0 <= b.dst[0] - a.dst[2] <= 3
