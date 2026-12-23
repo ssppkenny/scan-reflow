@@ -412,6 +412,44 @@ def _region_class(region: RegionLayout) -> str:
     return "note" if region.kind in ("footnote", "aside_text") else "body"
 
 
+def _column_edge(layout: PageLayout, ri: int, space: float) -> float:
+    """Leftmost position at which lines of the column of region `ri` start
+    repeatedly (dialogue can have more indented lines than flush ones)."""
+    a = layout.regions[ri].box
+    starts = sorted(ln.box[0] for r in layout.regions
+                    if _region_class(r) == "body" and r.kind not in TITLE_KINDS
+                    and min(a[2], r.box[2]) > max(a[0], r.box[0]) for ln in r.lines)
+    return float(next((u for u, v in zip(starts, starts[1:]) if v - u <= space), starts[0] if starts else a[0]))
+
+
+def _hanging_entries(layout: PageLayout, page_space: float, free_right, free_left) -> bool:
+    """Is the page a list with hanging indents (an index)?
+
+    In prose most lines are full, and after a line that ended early the
+    next paragraph starts indented. In an index most lines end early, and
+    the line after them starts at the column's edge: there every such line
+    is an entry, and an indented line continues the one above.
+    `free_right` and `free_left` give the room beside pictures: a line that
+    ends at a picture is full.
+    """
+    pairs = short = flush = 0
+    for ri, r in enumerate(layout.regions):
+        if _region_class(r) != "body" or r.kind in TITLE_KINDS:
+            continue
+        right, space = _column_right(layout, ri, None), _word_space(r, page_space)
+        left = _column_edge(layout, ri, space)
+        for prev, ln in zip(r.lines, r.lines[1:]):
+            first = ln.words[0].box
+            pairs += 1
+            if prev.box[2] + space + first[2] - first[0] <= free_right(prev, right):
+                short += 1
+                flush += ln.box[0] - free_left(ln, left) <= space
+    return 2 * short > pairs and 2 * flush > short
+
+
+TITLE_KINDS = frozenset({"paragraph_title", "doc_title"})
+
+
 def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
     """Reading-order flow: ``("block", ri)`` and ``("para", cls, [(ri, li), ...])``.
 
@@ -490,6 +528,7 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
                 edges.append(float(np.median(st[st <= np.median(st)])) if len(st) else b[2])
         return max([left] + edges)
 
+    hanging = _hanging_entries(layout, page_space, free_right, free_left)
     for ri, region in enumerate(layout.regions):
         if region.kind in FURNITURE_KINDS and not include_furniture:
             continue
@@ -522,7 +561,8 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
             if li > 0:
                 prev, right = region.lines[li - 1], _column_right(layout, ri, None)
                 prev_region_left = region_left
-            elif prev_ri is not None and flow and flow[-1][0] == "para" and flow[-1][1] == cls:
+            elif (prev_ri is not None and flow and flow[-1][0] == "para" and flow[-1][1] == cls
+                    and (region.kind in TITLE_KINDS) == (layout.regions[prev_ri].kind in TITLE_KINDS)):
                 pri, pli = flow[-1][2][-1]
                 # would the word have fitted on the previous line: measured
                 # in the previous line's own column
@@ -536,6 +576,12 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
                 prev_region_left = region_left
             if prev is not None:
                 right = free_right(prev, right)
+            if hanging and region.kind not in TITLE_KINDS:
+                if prev is None or ln.box[0] - free_left(ln, _column_edge(layout, ri, space)) <= space:
+                    flow.append(("para", cls, [(ri, li)]))
+                else:
+                    flow[-1][2].append((ri, li))
+                continue
             if starts_paragraph(ln, prev, right, space,
                                 free_left(ln, region_left),
                                 free_left(prev, prev_region_left) if prev is not None else None):

@@ -1158,3 +1158,57 @@ def test_a_formula_number_stays_with_its_formula():
         assert (by[2][1] < by[1][3]) is same_row
         assert by[2][2] == width - int(round(0.03 * width))
         assert by[3][1] >= max(by[1][3], by[2][3])
+
+
+def _list_layout(rows, width=400):
+    """One region from (start, letters) per line."""
+    from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word
+
+    n, lines = iter(range(10000)), []
+    for k, (x, words) in enumerate(rows):
+        base, ws = 60 + 40 * k, []
+        for m in words:
+            gl = [Glyph((x + 18 * i, base - 20, x + 18 * i + 15, base), [next(n)]) for i in range(m)]
+            ws.append(Word((x, base - 20, gl[-1].box[2], base), gl))
+            x = gl[-1].box[2] + 15
+        lines.append(Line((ws[0].box[0], base - 20, ws[-1].box[2], base), (0.0, float(base)), 20.0, ws))
+    b = np.array([ln.box for ln in lines])
+    box = (int(b[:, 0].min()), int(b[:, 1].min()), int(b[:, 2].max()), int(b[:, 3].max()))
+    return PageLayout(width, 60 + 40 * len(rows), [RegionLayout(box, "text", 1.0, True, lines, 40.0)])
+
+
+def test_index_entries_and_dialogue_are_told_apart():
+    from page_segmentation.reflow import _flow
+
+    full, short = (5, 5, 5), (4, 2)
+    index = _list_layout([(20, short), (20, short), (20, full), (50, (2,)), (20, short), (20, short), (20, short)])
+    assert [p[2] for p in _flow(index, False, 15.0)] == [
+        [(0, 0)], [(0, 1)], [(0, 2), (0, 3)], [(0, 4)], [(0, 5)], [(0, 6)]]
+    talk = _list_layout([(50, short), (50, (4, 4, 5)), (20, short), (50, short), (50, (4, 4, 5)), (20, short), (50, short)])
+    assert [p[2] for p in _flow(talk, False, 15.0)] == [
+        [(0, 0)], [(0, 1), (0, 2)], [(0, 3)], [(0, 4), (0, 5)], [(0, 6)]]
+
+
+def test_the_rest_of_a_long_column_comes_before_the_next_column():
+    from page_segmentation.textlayout import xy_cut_order
+
+    # left column in two boxes, the second one lower than the right column
+    assert xy_cut_order([(0, 0, 100, 900), (150, 0, 250, 600), (0, 920, 100, 1000)]) == [0, 2, 1]
+
+
+def test_only_columns_next_to_a_line_keep_it_out_of_the_text():
+    from page_segmentation.layout import Region
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _formula_lines_to_text
+
+    pm = PageMetrics(15.0, 30.0, 20.0, 3.0, 15.0, 40.0)
+
+    def owner_of_line(boxes, line_kind):
+        regions = [Region(b, line_kind if i == 0 else "text", 1.0) for i, b in enumerate(boxes)]
+        return _formula_lines_to_text(regions, np.arange(len(boxes)), np.array(boxes), pm)[0]
+
+    line = (0, 100, 400, 120)
+    # a heading above the two columns of an index stays a heading
+    assert owner_of_line([line, (0, 160, 180, 600), (220, 160, 400, 600)], "paragraph_title") == 0
+    # a page number beside a speck at the foot of the page is no column
+    assert owner_of_line([line, (0, 140, 400, 600), (180, 700, 220, 720), (380, 690, 390, 720)], "formula") == 1

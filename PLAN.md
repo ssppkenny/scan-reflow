@@ -347,12 +347,20 @@ Next, in this order:
     (leave-one-out, `_lines_agree`) and no line bends a column it does not reach; hyphens that touch their letter
     are parted (`_part_touching_hyphens`); touching letters are cut at syllable ends (`_part_letters`); all row
     breaks of a paragraph are chosen together (Knuth-Plass, `_fill_rows`).
-    Left: two-column index (functions 142), inline matrix (functions 26), no hyphen to copy (functions 23), footnote rule
+    Left: inline matrix (functions 26), no hyphen to copy (functions 23), footnote rule
     lost on archimedes 263, reading-order check.
 40e. (done, baselines saved 2026-12-23: functions loose 789, shrunk 34) Contents pages: `_contents_entries` makes every entry of a "content" region
     one region (number, title, page number at the right edge; the dots are left out). Seen in one book only so far.
     Formula numbers: `_formula_numbers` ties a small block beside a formula at the column's edge to it (functions,
     archimedes 267); the reflow puts it beside the formula or below it at the right edge.
+40f. (done) Index pages (functions 142, 143; also the title lists of archimedes 9, 153):
+    a line across two columns is a line of neither; the rest of a column comes before the next one (`xy_cut_order`);
+    a paragraph never runs from a heading into the text; `_hanging_entries` recognises lists with hanging indents.
+    Text beside pictures looks like such a list (archimedes 45, 245): the room beside pictures has to be used.
+    The first version of the two-column test looked at the whole page and turned ordinary lines into formulas
+    (functions 16, 94, 115, dvurog 145); now only the block the line would join counts. Pictures no longer
+    interrupt a column of text (dvurog 110, 401, 402; 402 scores worse in check-epub, but its order is right).
+    Leftover: a heading wider than the screen is justified like text (functions 82); it should not be stretched.
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
 41. Reading-order breaks (Clausner 2013).

@@ -211,7 +211,8 @@ def xy_cut_order(boxes: list[Box], first: list[bool] | None = None) -> list[int]
                 ov = min(b[k][3], b[m][3]) - max(b[k][1], b[m][1])
                 return 0 < ov < 0.5 * max(b[k][3] - b[k][1], b[m][3] - b[m][1])
 
-            return any(xov(k, a) and not xov(k, r) and (lo <= cy[k] <= hi or beside(k, r))
+            return any(xov(k, a) and not xov(k, r) and (lo <= cy[k] <= hi or beside(k, r)
+                                                        or 2 * (min(b[k][3], hi) - max(b[k][1], lo)) > hi - lo)
                        for k in range(n) if k not in (a, r))
         # side by side (Breuel's rule 2): left first unless some box
         # between them vertically spans both
@@ -1713,6 +1714,13 @@ def _formula_lines_to_text(regions, owner, boxes, pm: PageMetrics) -> np.ndarray
         if not cols:
             continue
         near = min(cols, key=lambda i: max(regions[i].box[1] - y1, y0 - regions[i].box[3], 0))
+        # a line across two columns side by side is a line of neither (only
+        # the block it would join counts: elsewhere on the page a formula
+        # may stand beside its number)
+        if any(max(regions[i].box[0], regions[near].box[0]) > min(regions[i].box[2], regions[near].box[2])
+               and min(regions[i].box[3], regions[near].box[3]) > max(regions[i].box[1], regions[near].box[1])
+               for i in cols):
+            continue
         nb = regions[near].box
         left_inset, right_inset = x0 - nb[0], nb[2] - x1
         # text-like: starts at the paragraph indent, or hugs one side (its
