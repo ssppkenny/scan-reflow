@@ -316,10 +316,23 @@ Next, in this order:
     ends in the box of such a recovered drawing go back to their line (`_rows_back_to_text`); not for
     pictures the detector found: there the rule pulled labels out of good drawings (archimedes 92, 168,
     197, dvurog 50, 314), and spacing does not tell labels from line ends. One-line titles keep decorated
-    initials (`_title_initials`, archimedes 5). Section numbers printed in pieces are found. Left: outer
-    dashes of dashed curves (about 25), footnote and dialogue dashes (6), the banner on archimedes 329,
+    initials (`_title_initials`, archimedes 5). Section numbers printed in pieces are found. Left: footnote and dialogue dashes (6), the banner on archimedes 329,
     labels and dashes in the text on archimedes 119, line ends inside the lower picture on archimedes 196.
+39e. (done, baseline saved 2026-12-23) A picture's box follows its own short dashes (`_follow_dashes`: the
+    gap to the next dash is no longer than a dash); lost places archimedes 54 -> 40, dvurog 73 -> 44. A
+    caption within the picture's width is not split by `_extract_picture_captions`; an accent under a
+    picture's box goes to its letter (`_accents_to_their_letters`, archimedes 56, 245).
+39f. (done, baseline saved 2026-12-23: 5544 of 14863 and 9789 of 24937 rows loose) `tools/check_phone.py`, part of check-all: half the page width; loose rows (spaces
+    more than doubled), words and formulas shrunk, ink off the screen. Sample: 38% of the rows are loose
+    -> step 40. A long first word no longer leaves the screen (archimedes 78).
 39c. Checks at phone width (half the page): the book is read on a phone in portrait, held in one hand.
+40a. (done, baseline saved 2026-12-23: loose rows 930 of 14310 and 1787 of 23951) Words are broken at syllables: `page_segmentation/syllables.py`
+    reads the page once with Tesseract (rus+eng), matches letters to glyphs by position and stores
+    `Word.breaks` from pyphen's patterns; `_fill_rows` breaks a word where the row would need spaces over
+    1.5 natural ones (`hyphenate_over`) and copies a hyphen printed on the page. On in the app
+    (`BookSession(syllables=True)`) and in check-phone, off in the other checks. Sample of 28 pages per
+    book: loose rows 39% -> 6% and 37% -> 6%. Left: pages without a printed hyphen, words with a real
+    hyphen, paragraphs whose two halves are in different blocks.
 40. Dictionary (Russian) with OCR: keep real hyphens, join split words, split merged words,
     break long words at syllables (pyphen, as in ocr-reflow-lib) so that narrow lines are even.
 41. Reading-order breaks (Clausner 2013).

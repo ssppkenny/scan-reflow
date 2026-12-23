@@ -35,6 +35,8 @@ class Placement:
     src: tuple[int, int, int, int]   # source box (x0, y0, x1, y1), page pixels
     dst: tuple[int, int, int, int]   # destination box (x0, y0, x1, y1), output pixels
     hyphen_dropped: bool = False     # the word's last glyph, a line-end hyphen, is left out
+    glyphs: tuple[int, int] | None = None  # only these glyphs of the word (a word broken at a syllable)
+    hyphen_added: bool = False       # a copy of a printed hyphen, after a word broken at a syllable
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,37 @@ def _without_last_glyph(wd: Word) -> Word:
     return Word((int(b[:, 0].min()), int(b[:, 1].min()), int(b[:, 2].max()), int(b[:, 3].max())), gl)
 
 
+def _split_item(it: tuple, n: int) -> tuple[tuple, tuple]:
+    """Break an item of :func:`_fill_rows` after the first `n` glyphs of its word."""
+    ri, li, wi, wd, ln, hyphenated, (g0, g1) = it
+
+    def part(gl, breaks):
+        b = np.array([g.box for g in gl])
+        return Word((int(b[:, 0].min()), int(b[:, 1].min()), int(b[:, 2].max()), int(b[:, 3].max())), gl, breaks)
+
+    head = part(wd.glyphs[:n], ())
+    tail = part(wd.glyphs[n:], tuple(b - n for b in wd.breaks if b > n))
+    return ((ri, li, wi, head, ln, False, (g0, g0 + n)),
+            (ri, li, wi, tail, ln, hyphenated, (g0 + n, g1)))
+
+
+def _printed_hyphen(layout: PageLayout, ri: int) -> tuple | None:
+    """A hyphen printed on the page, as an item of :func:`_fill_rows`: one of
+    region `ri`, else the one from the line nearest in letter size."""
+    size = float(np.median([ln.x_height for ln in layout.regions[ri].lines]))
+    best = None
+    for rj, r in enumerate(layout.regions):
+        for li, ln in enumerate(r.lines):
+            if r.is_text and ends_with_hyphen(ln):
+                key = (rj != ri, abs(ln.x_height - size))
+                if best is None or key < best[0]:
+                    wi = len(ln.words) - 1
+                    k = len(ln.words[wi].glyphs)
+                    g = ln.words[wi].glyphs[-1]
+                    best = (key, (rj, li, wi, Word(g.box, [g]), ln, False, (k - 1, k)))
+    return best[1] if best else None
+
+
 def _letter_gap(lines: list[Line]) -> float:
     """Typical gap between the glyphs of a word (median, 0 without any)."""
     g = [b.box[0] - a.box[2] for ln in lines for wd in ln.words for a, b in zip(wd.glyphs, wd.glyphs[1:])]
@@ -229,21 +262,47 @@ def _letter_gap(lines: list[Line]) -> float:
 
 
 def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joint: float,
-               zoom: float) -> list[list[tuple]]:
+               zoom: float, hyphen: tuple | None = None, loose: float = np.inf) -> list[list[tuple]]:
     """Greedy line filling. `items` are ``(region, line, word index, Word,
-    Line, hyphenated)``; the result rows hold ``(item, width, scale, glued)``,
+    Line, hyphenated, glyph range)``; the result rows hold ``(item, width, scale, glued)``,
     `glued` marking the second part of a word joined to the part before it
     by the letter gap `joint` instead of a word space.
 
     A hyphenated item and the next one are one word: they are joined
     without the hyphen when both fit, else broken at the hyphen, else moved
-    to the next row together."""
+    to the next row together.
+
+    With a printed `hyphen` to copy, a word that does not fit is broken at a
+    syllable when the row without it would need spaces wider than `loose`
+    natural ones."""
+    items = list(items)
     rows: list[list[tuple]] = []
     cur: list[tuple] = []
     x, glued, i = start, False, 0
 
     def width(wd):
         return (wd.box[2] - wd.box[0]) * zoom
+
+    def syllable(wd, room):
+        """The longest part of `wd` that fits into `room` with a hyphen."""
+        if hyphen is None or not wd.breaks:
+            return None
+        x0 = wd.box[0]
+        fits = [n for n in wd.breaks
+                if (max(g.box[2] for g in wd.glyphs[:n]) - x0) * zoom + joint + width(hyphen[3]) <= room]
+        return max(fits) if fits else None
+
+    def is_loose():
+        spaces = sum(1 for r in cur[1:] if not r[3])
+        return spaces == 0 or (avail - x) / spaces + space > loose * space
+
+    def break_row(it, n, lead, glued):
+        """End the row with the first `n` glyphs of the item; returns the rest."""
+        head, tail = _split_item(it, n)
+        cur.append((head, width(head[3]), 1.0, glued))
+        cur.append((hyphen, width(hyphen[3]), 1.0, True))
+        rows.append(cur)
+        return tail
 
     while i < len(items):
         it = items[i]
@@ -260,11 +319,25 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
                 glued = True
                 i += 1
                 continue
+            # both halves do not fit: as much of the second one as does
+            n = syllable(items[i + 1][3], avail - x - lead - width(part) - joint)
+            if n is not None:
+                cur.append((it[:3] + (part,) + it[4:], width(part), 1.0, glued))
+                items[i + 1] = break_row(items[i + 1], n, joint, True)
+                cur, x, glued = [], 0.0, False
+                i += 1
+                continue
+        if x + lead + width(it[3]) > avail and (not cur or is_loose()):
+            n = syllable(it[3], avail - x - lead)
+            if n is not None:
+                items[i] = break_row(it, n, lead, glued)
+                cur, x, glued = [], 0.0, False
+                continue
         if cur and x + lead + w > avail:
             rows.append(cur)
             cur, x, glued = [], 0.0, False
             continue  # the same item on a new row
-        cur.append((it[:5] + (False,), w, sc, glued))
+        cur.append((it[:5] + (False,) + it[6:], w, sc, glued))
         x += lead + w
         glued = False
         i += 1
@@ -451,13 +524,16 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
 
 def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None = None,
            justify: bool = True, include_furniture: bool = False,
-           max_stretch: float = 3.0, block_gap: float = 0.5) -> ReflowResult:
+           max_stretch: float = 3.0, block_gap: float = 0.5,
+           hyphenate_over: float = 1.5) -> ReflowResult:
     """Lay out the words of `layout` on a page `width` pixels wide at `zoom`.
 
     Typographic preferences, not detection thresholds: `margin` (default
     3% of the width), `justify`, `max_stretch` (a justified space may grow
-    to this many natural spaces, otherwise the line stays ragged) and
-    `block_gap` (space around pictures and formulas, in line pitches).
+    to this many natural spaces, otherwise the line stays ragged),
+    `block_gap` (space around pictures and formulas, in line pitches) and
+    `hyphenate_over` (words with known syllables, see ``Word.breaks``, are
+    broken where a row would need spaces wider than this many natural ones).
     """
     if width <= 0 or zoom <= 0:
         raise ValueError("width and zoom must be positive")
@@ -511,8 +587,12 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             # the book's own line break inside a word (a verse keeps its lines)
             broken = cls != "verse" and (ri, li) != refs[-1] and ends_with_hyphen(ln)
             for wi, wd in enumerate(ln.words):
-                items.append((ri, li, wi, wd, ln, broken and wi == len(ln.words) - 1))
+                items.append((ri, li, wi, wd, ln, broken and wi == len(ln.words) - 1, (0, len(wd.glyphs))))
+        if items:  # a long first word needs the room of the indent
+            fw = items[0][3].box
+            indent = min(indent, max(0.0, avail - (fw[2] - fw[0]) * zoom))
         joint = _letter_gap([layout.regions[ri].lines[li] for ri, li in refs]) * zoom
+        hyphen = _printed_hyphen(layout, refs[0][0]) if any(it[3].breaks for it in items) else None
         out_lines: list[list[tuple]] = []
         starts: list[float] = []
         if cls == "verse":
@@ -550,11 +630,11 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             items = []
         if cls == "caption":  # no paragraph indent; centred rows
             indent = 0.0
-            out_lines = _fill_rows(items, avail, 0.0, space, joint, zoom)
+            out_lines = _fill_rows(items, avail, 0.0, space, joint, zoom)  # centred rows need no filling
             starts = [(avail - sum(w for _, w, _, _ in row)
                        - sum(joint if g else space for _, _, _, g in row[1:])) / 2 for row in out_lines]
         elif items:
-            out_lines = _fill_rows(items, avail, indent, space, joint, zoom)
+            out_lines = _fill_rows(items, avail, indent, space, joint, zoom, hyphen, hyphenate_over)
         for k, row in enumerate(out_lines):
             start = starts[k] if starts else (indent if k == 0 else 0.0)
             widths = [w for _, w, _, _ in row]
@@ -579,13 +659,15 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                 base = max(y_base_prev + pitch, y_base_prev + prev_desc + asc + 1)
             xcur = m + start
             for n, (it, w, sc, glued) in enumerate(row):
-                ri, li, wi, wd, _ln, dropped = it
+                ri, li, wi, wd, _ln, dropped, span = it
                 if n:
                     xcur += joint if glued else gap
                 top = base - (bl(it) - wd.box[1]) * zoom * sc
                 h = (wd.box[3] - wd.box[1]) * zoom * sc
                 dst = (int(round(xcur)), int(round(top)), int(round(xcur + w)), int(round(top + h)))
-                placements.append(Placement(ri, li, wi, wd.box, dst, dropped))
+                whole = span == (0, len(_ln.words[wi].glyphs))
+                placements.append(Placement(ri, li, wi, wd.box, dst, dropped, None if whole else span,
+                                            it is hyphen))
                 xcur += w
             y_base_prev, prev_desc = base, desc
             y = base + desc
@@ -597,7 +679,9 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
 
 def _word_components(layout: PageLayout, p: Placement) -> list[int]:
     wd = layout.regions[p.region].lines[p.line].words[p.word]
-    glyphs = wd.glyphs[:-1] if p.hyphen_dropped else wd.glyphs
+    glyphs = wd.glyphs if p.glyphs is None else wd.glyphs[p.glyphs[0]:p.glyphs[1]]
+    if p.hyphen_dropped:
+        glyphs = glyphs[:-1]
     return [c for g in glyphs for c in g.components]
 
 

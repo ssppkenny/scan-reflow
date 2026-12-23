@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import cv2
 import numpy as np
 
+from page_segmentation import syllables as _syllables
 from page_segmentation.layout import LayoutDetector, Region, default_model_path, fallback_regions
 from page_segmentation.reflow import ReflowResult, reflow, render
 from page_segmentation.straighten import StraightenResult, straighten_page
@@ -39,6 +40,7 @@ class PageAnalysis:
     layout: PageLayout
     labels: np.ndarray           # component label map of `image`
     seconds: float
+    syllables_read: bool = False  # Word.breaks filled in
 
     @property
     def counts(self) -> dict[str, int]:
@@ -69,17 +71,20 @@ class BookSession:
 
     `source` needs ``len(source)`` and ``source.render(i) -> uint8 gray``
     (e.g. :class:`page_segmentation.djvu.DjvuDocument`). `detector` is a
-    :class:`LayoutDetector` or None for the model-free fallback.
+    :class:`LayoutDetector` or None for the model-free fallback. With
+    `syllables`, the reflow breaks words at syllables; each page is then
+    read once by Tesseract (see :mod:`page_segmentation.syllables`).
     """
 
     def __init__(self, source, detector: LayoutDetector | None = None,
                  straighten: bool = True, cache_pages: int = 8,
-                 orientation_sample: int = 5):
+                 orientation_sample: int = 5, syllables: bool = False):
         self.source = source
         self.detector = detector
         self.do_straighten = straighten
         self._pages: OrderedDict[int, np.ndarray] = OrderedDict()
         self._analyses: OrderedDict[int, PageAnalysis] = OrderedDict()
+        self.syllables = syllables and _syllables.available()
         self._cache = cache_pages
         self._sample = orientation_sample
         self._turns: int | None = None
@@ -187,7 +192,14 @@ class BookSession:
                 cv2.putText(vis, str(n), (g.box[0], g.box[1] - 2), font, 0.3, (0, 120, 255), 1)
         return vis
 
+    def _find_syllables(self, a: PageAnalysis) -> None:
+        """Read the page's words once, for breaking them at syllables."""
+        if self.syllables and not a.syllables_read:
+            a.syllables_read = True
+            _syllables.set_breaks(a.layout, _syllables.read_characters(a.image))
+
     def reflow(self, a: PageAnalysis, width: int, zoom: float,
                include_furniture: bool = False) -> tuple[ReflowResult, np.ndarray]:
+        self._find_syllables(a)
         res = reflow(a.layout, width, zoom, include_furniture=include_furniture)
         return res, render(res, a.image, a.labels, a.layout)

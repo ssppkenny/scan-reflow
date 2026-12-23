@@ -1,0 +1,139 @@
+"""Where the words of a page may be broken at syllables.
+
+On a phone's narrow screen a row holds a few words, and moving a long word
+to the next row leaves holes. Breaking it needs its letters: Tesseract
+reads the page once, its character boxes are matched to our glyphs by
+position, and the hyphenation patterns of the word's own language
+(pyphen) give the syllables. A break is kept only where a gap between two
+glyphs lies between the two letters, so a misread or touching letter costs
+a break, never ink.
+"""
+from __future__ import annotations
+
+import html
+import os
+import re
+import shutil
+import subprocess
+from functools import lru_cache
+
+import cv2
+import numpy as np
+
+from page_segmentation.textlayout import PageLayout, Word
+
+__all__ = ["available", "read_characters", "set_breaks"]
+
+# script -> hyphenation patterns; the page is read in both languages at once
+PATTERNS = {"cyrillic": "ru_RU", "latin": "en_US"}
+TESSERACT_LANGUAGES = "rus+eng"
+_CYRILLIC, _LATIN = re.compile("[а-яё]+", re.I), re.compile("[a-z]+", re.I)
+_CHAR = re.compile(r"x_bboxes (\d+) (\d+) (\d+) (\d+); x_conf [\d.]+'>([^<]*)<")
+
+
+def available() -> bool:
+    """Are Tesseract and the hyphenation patterns installed?"""
+    try:
+        import pyphen  # noqa: F401
+    except ImportError:
+        return False
+    return shutil.which("tesseract") is not None
+
+
+def read_characters(gray: np.ndarray) -> list[tuple[str, tuple[int, int, int, int]]]:
+    """The characters of a page with their boxes (empty when reading fails)."""
+    ok, png = cv2.imencode(".png", gray)
+    if not ok:
+        return []
+    done = subprocess.run(["tesseract", "stdin", "stdout", "-l", TESSERACT_LANGUAGES, "--psm", "3",
+                           "-c", "hocr_char_boxes=1", "hocr"], input=png.tobytes(), capture_output=True,
+                          env={**os.environ, "OMP_THREAD_LIMIT": "1"})
+    if done.returncode != 0:
+        return []
+    return [(html.unescape(m[4]), tuple(int(v) for v in m[:4]))
+            for m in _CHAR.findall(done.stdout.decode("utf-8", "replace"))]
+
+
+@lru_cache(maxsize=None)
+def _patterns(name: str):
+    import pyphen
+
+    return pyphen.Pyphen(lang=name)
+
+
+def _syllables(word: str) -> list[int]:
+    """Letter positions where `word` may be broken."""
+    for script, pattern in (("cyrillic", _CYRILLIC), ("latin", _LATIN)):
+        if pattern.fullmatch(word):
+            return [int(p) for p in _patterns(PATTERNS[script]).positions(word.lower())]
+    return []  # digits, formulas, mixed scripts: never broken
+
+
+def _gap_at(word: Word, left, right) -> int | None:
+    """How many glyphs of `word` stand before the gap between two letters."""
+    lo, hi = (left[0] + left[2]) / 2, (right[0] + right[2]) / 2  # the letters' centres
+    before = [k for k, g in enumerate(word.glyphs) if (g.box[0] + g.box[2]) / 2 <= (left[2] + right[0]) / 2]
+    n = len(before)
+    if n == 0 or n == len(word.glyphs) or before != list(range(n)):
+        return None
+    end = max(g.box[2] for g in word.glyphs[:n])
+    start = min(g.box[0] for g in word.glyphs[n:])
+    # the glyphs' own gap must lie between the letters: touching letters
+    # are one glyph, which would go to one side whole
+    return n if lo < end and start < hi and abs(start - end) < hi - lo else None
+
+
+def set_breaks(layout: PageLayout, characters) -> int:
+    """Fill ``Word.breaks`` of the text words of `layout`; returns their number.
+
+    A word hyphenated at a printed line end is read together with its other
+    half on the next line: patterns applied to half a word go wrong.
+    """
+    from page_segmentation.reflow import ends_with_hyphen
+
+    if not characters:
+        return 0
+    boxes = np.array([b for _, b in characters], dtype=np.float64)
+    cx, cy = (boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2
+    count = 0
+
+    def letters(word: Word):
+        x0, y0, x1, y1 = word.box
+        k = np.nonzero((cx > x0) & (cx < x1) & (cy > y0) & (cy < y1))[0]
+        k = k[np.argsort(cx[k])]
+        got = [(characters[i][0], characters[i][1]) for i in k]
+        # punctuation around the word
+        while got and not got[0][0].isalpha():
+            got.pop(0)
+        while got and not got[-1][0].isalpha():
+            got.pop()
+        return got if all(len(c) == 1 for c, _ in got) else []
+
+    for r in layout.regions:
+        if not r.is_text:
+            continue
+        halves: tuple | None = None  # (word, letters) hyphenated at the last line's end
+        for ln in r.lines:
+            cut = ends_with_hyphen(ln)
+            for n, w in enumerate(ln.words):
+                w.breaks = ()
+                got = letters(w)
+                if cut and n == len(ln.words) - 1:
+                    # (a line of one hyphenated word: three pieces, left alone)
+                    halves_next = (w, got) if n else None
+                    continue
+                parts = [(w, got)]
+                if n == 0 and halves is not None:
+                    parts.insert(0, halves)
+                if not all(p[1] for p in parts):
+                    continue
+                at = _syllables("".join(c for _, p in parts for c, _ in p))
+                start = 0
+                for word, p in parts:
+                    found = (_gap_at(word, p[i - start - 1][1], p[i - start][1])
+                             for i in at if start < i < start + len(p))
+                    word.breaks = tuple(sorted({g for g in found if g is not None}))
+                    count += len(word.breaks)
+                    start += len(p)
+            halves = halves_next if cut else None
+    return count

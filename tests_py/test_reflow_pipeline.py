@@ -797,3 +797,168 @@ def test_title_keeps_its_decorated_initial():
     assert not _title_initials(np.array([[100, 40, 130, 300]] + row[1:]), tall, _pm()).any()
     two = row + [[140, 200, 160, 222]]
     assert not _title_initials(np.array(two), np.array([True] + [False] * 6), _pm()).any()
+
+
+def test_picture_box_follows_short_dashes_but_not_dust():
+    from page_segmentation.textlayout import _follow_dashes
+
+    pm = _pm()
+    n = int(pm.char_h * 0.7)
+    dashes = [[200 + 2 * n * k, 100, 200 + 2 * n * k + n, 104] for k in range(4)]
+    dust = [[100, 300, 100 + n, 304]]
+    box = (50, 90, 195, 200)
+    got = _follow_dashes(np.array(dashes + dust), box, pm)
+    assert tuple(int(v) for v in got) == (50, 90, dashes[-1][2], 200)
+
+
+def test_caption_block_is_not_split_by_caption_extraction():
+    from page_segmentation.layout import Region
+    from page_segmentation.textlayout import _extract_picture_captions
+
+    pm = _pm()
+    h, step = int(pm.char_h), int(pm.pitch * 1.4)
+    rows = [[120 + 25 * k, 310 + step * n, 140 + 25 * k, 310 + step * n + h] for n in range(3) for k in range(5)]
+    # the first two rows stand close together, the third farther away
+    for b in rows[5:10]:
+        b[1], b[3] = 310 + int(pm.pitch), 310 + int(pm.pitch) + h
+    body = [[20 + 25 * k, 700, 40 + 25 * k, 700 + h] for k in range(30)]
+    boxes = np.array([[100, 100, 300, 300]] + rows + body)
+    owner = np.array([0] + [1] * 15 + [2] * 30)
+    for kind, count in (("figure_title", 3), ("text", 4)):
+        regions = [Region((100, 100, 300, 300), "image", 0.9), Region((110, 305, 290, 500), kind, 0.9),
+                   Region((20, 690, 770, 1200), "text", 0.9)]
+        assert len(_extract_picture_captions(regions, owner, boxes, pm)[0]) == count
+
+
+def _page_of_words(widths, per_line, indent=0):
+    """A text region of words `widths` wide, 10 px apart, `per_line` a line."""
+    from page_segmentation.textlayout import Line, PageLayout, RegionLayout, Word
+
+    lines, y = [], 100
+    for k in range(0, len(widths), per_line):
+        x, words = 100 + (indent if k == 0 else 0), []
+        for w in widths[k:k + per_line]:
+            words.append(Word((x, y, x + w, y + 20), []))
+            x += w + 10
+        lines.append(Line((words[0].box[0], y, x - 10, y + 20), (0.0, float(y + 20)), 14.0, words))
+        y += 40
+    x1 = max(ln.box[2] for ln in lines)
+    return PageLayout(1200, 800, [RegionLayout((100, 100, x1, y - 20), "text", 1.0, True, lines, 40.0)])
+
+
+def test_long_first_word_does_not_leave_the_screen():
+    res = reflow(_page_of_words([380, 300, 300, 300, 300], 2, indent=90), 400, margin=0)
+    assert max(p.dst[2] for p in res.placements) <= 400
+
+
+def test_phone_check_counts_loose_rows_and_shrunk_words():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    from check_phone import measure
+
+    # words of 60 fill rows of 210 exactly (margins 6), words of 120 leave holes
+    even = _page_of_words([59] * 12, 6)
+    holes = _page_of_words([120] * 12, 6)
+    wide = _page_of_words([60] * 6 + [500], 7)
+    assert measure(even, reflow(even, 210))["loose"] == []
+    got = measure(holes, reflow(holes, 210))
+    assert got["rows"] == len(got["loose"]) == 11 and got["words"] == [] and got["outside"] == 0
+    assert len(measure(wide, reflow(wide, 210))["words"]) == 1
+
+
+def test_breve_under_a_picture_box_goes_to_its_letter():
+    from page_segmentation.layout import Region
+    from page_segmentation.textlayout import _accents_to_their_letters
+
+    regions = [Region((100, 200, 500, 230), "text", 0.9), Region((50, 50, 300, 300), "image", 0.9)]
+    letters = [[100 + 25 * k, 200, 120 + 25 * k, 222] for k in range(8)]
+    breve, dot = [103, 190, 117, 196], [60, 100, 66, 106]  # over the first letter; part of the drawing
+    boxes = np.array(letters + [breve, dot])
+    owner = np.array([0] * 8 + [1, 1])
+
+    def ink(boxes):
+        lab = np.zeros((320, 520), np.int32)
+        for k, (x0, y0, x1, y1) in enumerate(boxes):
+            lab[y0:y1, x0:x1] = k + 1
+        return lab
+
+    assert _accents_to_their_letters(regions, owner, ink(boxes), boxes, _pm()).tolist() == [0] * 9 + [1]
+    # touching ink of the drawing itself: it stays
+    boxes = np.array(letters + [breve, [116, 150, 122, 191]])
+    assert _accents_to_their_letters(regions, owner, ink(boxes), boxes, _pm()).tolist() == owner.tolist()
+
+
+def _spelled(words, hyphen=None):
+    """One-region page of letters 10 px wide, 2 px apart; a word is its letter
+    count, or (count, breaks). `hyphen`: index of a line that ends with one."""
+    from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word
+
+    lines, y, c = [], 100, 0
+    for k, line in enumerate(words):
+        x, out = 100, []
+        for n, w in enumerate(line):
+            count, breaks = w if isinstance(w, tuple) else (w, ())
+            gl = []
+            for _ in range(count):
+                gl.append(Glyph((x, y, x + 10, y + 20), [c]))
+                x, c = x + 12, c + 1
+            if k == hyphen and n == len(line) - 1:
+                gl.append(Glyph((x, y + 9, x + 8, y + 12), [c]))
+                x, c = x + 10, c + 1
+            out.append(Word((gl[0].box[0], y, gl[-1].box[2], y + 20), gl, breaks))
+            x += 8
+        lines.append(Line((100, y, x, y + 20), (0.0, float(y + 20)), 20.0, out))
+        y += 40
+    return PageLayout(2000, 800, [RegionLayout((100, 100, max(ln.box[2] for ln in lines), y), "text", 1.0,
+                                               True, lines, 40.0)])
+
+
+def _placed(res):
+    return [(p.line, p.word, p.glyphs, p.hyphen_added, p.dst[1] // 40) for p in res.placements]
+
+
+def test_word_is_broken_at_a_syllable_with_a_printed_hyphen():
+    # the long word does not fit after the first one; the hyphen is the one of line 1
+    layout = _spelled([[4, (10, (3, 5, 8))], [5, 6], [4]], hyphen=1)
+    res = reflow(layout, 150, margin=0)
+    got = _placed(res)
+    assert got[0][:4] == (0, 0, None, False)
+    assert got[1][:4] == (0, 1, (0, 5), False)  # the longest part that fits with its hyphen
+    assert got[2][:2] == (1, 1) and got[2][3]
+    assert got[3][:4] == (0, 1, (5, 10), False) and got[3][4] > got[1][4]
+    assert res.placements[2].dst[2] <= 150
+    # without syllables, or without a hyphen to copy, the word moves whole
+    for other in (_spelled([[4, 10], [5, 6], [4]], hyphen=1), _spelled([[4, (10, (3, 5, 8))], [5, 6], [4]])):
+        assert not any(p.hyphen_added or p.glyphs for p in reflow(other, 150, margin=0).placements)
+
+
+def test_every_glyph_is_placed_once_whatever_the_width():
+    import sys
+
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    from check_phone import measure
+
+    layout = _spelled([[4, (10, (3, 5, 8)), (9, (2, 6))], [(12, (4, 7)), (7, (3, 5))], [(8, (2, 5)), 3]], hyphen=1)
+    broken = 0
+    for width in range(60, 400, 7):
+        m = measure(layout, reflow(layout, width, margin=0))
+        assert m["missing"] == 0 and m["outside"] == 0, width
+        broken += m["broken"]
+    assert broken > 10
+
+
+def test_syllables_come_from_characters_at_the_same_place():
+    from page_segmentation.syllables import available, set_breaks
+
+    if not available():
+        pytest.skip("tesseract or pyphen missing")
+    layout = _spelled([[10], [4]])
+    chars = [(ch, (100 + 12 * k, 100, 110 + 12 * k, 120)) for k, ch in enumerate("вычисление")]
+    assert set_breaks(layout, chars) == 3
+    assert layout.regions[0].lines[0].words[0].breaks == (2, 5, 7)  # вы-чис-ле-ние
+    # two letters printed as one glyph: no break between them
+    word = layout.regions[0].lines[0].words[0]
+    word.glyphs[1:3] = [type(word.glyphs[0])((112, 100, 134, 120), [1, 2])]
+    set_breaks(layout, chars)
+    assert word.breaks == (4, 6)

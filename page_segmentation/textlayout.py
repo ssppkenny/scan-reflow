@@ -56,6 +56,7 @@ class Glyph:
 class Word:
     box: Box
     glyphs: list[Glyph]
+    breaks: tuple[int, ...] = ()  # glyph counts before which it may be broken (syllables.py)
 
 
 @dataclass
@@ -1809,6 +1810,33 @@ def _absorb_inline_blocks(regions, owner, ink_labels, boxes, pm: PageMetrics):
     return [regions[i] for i in keep], new_owner
 
 
+def _follow_dashes(own: np.ndarray, box, pm: PageMetrics):
+    """Grow a picture's box along its own dashed lines.
+
+    `own` are the picture's components. The dashes of a curve can be shorter
+    than a letter (not under half of one: those are specks). What tells them
+    from dust is their row: the gap to the next dash is no longer than a dash.
+    The row starts at a dash inside the box or at its edge.
+    """
+    size = np.maximum(own[:, 2] - own[:, 0], own[:, 3] - own[:, 1])
+    thick = np.minimum(own[:, 2] - own[:, 0], own[:, 3] - own[:, 1])
+    ok = (size >= pm.char_h / 2) & (size <= pm.char_hi) & (thick > 1)
+    d, size = own[ok], size[ok]
+
+    def gap(bb, b):
+        return np.maximum.reduce([bb[:, 0] - b[2], b[0] - bb[:, 2], bb[:, 1] - b[3], b[1] - bb[:, 3]])
+
+    outside = (d[:, 0] < box[0]) | (d[:, 1] < box[1]) | (d[:, 2] > box[2]) | (d[:, 3] > box[3])
+    reached = outside & (gap(d, box) <= size)
+    todo = np.nonzero(reached)[0].tolist()
+    while todo:
+        i = todo.pop()
+        new = outside & ~reached & (gap(d, d[i]) <= np.maximum(size, size[i]))
+        reached |= new
+        todo.extend(np.nonzero(new)[0].tolist())
+    return _union(np.vstack([np.asarray([box]), d[reached]])) if reached.any() else box
+
+
 def _shrink_pictures(regions, owner, boxes, pm: PageMetrics, size):
     """A picture's box is its own ink.
 
@@ -1892,6 +1920,7 @@ def _shrink_pictures(regions, owner, boxes, pm: PageMetrics, size):
                     front |= (g <= pm.word_gap_hi) & ~chain
             if chain.any():
                 box = _union(np.vstack([np.asarray([box]), dash[chain]]))
+        box = _follow_dashes(ob[inner], box, pm)
         out[k] = Region(tuple(int(v) for v in box), r.kind, r.score)
     return out
 
@@ -2086,6 +2115,14 @@ def _extract_picture_captions(regions, owner, boxes, pm: PageMetrics):
                 ccy = (tb[:, 1] + tb[:, 3]) / 2.0
                 within = (ccx >= cb[0]) & (ccx <= cb[2]) & (ccy >= cb[1]) & (ccy <= cb[3])
                 ids = np.unique(np.concatenate([np.array(taken), tcomps[within]]))
+                # a block that is a caption already, all of it within the
+                # picture's width, is not split: taken whole or not at all
+                whole = [i for i in np.unique(owner[ids]) if regions[i].kind in CAPTION_KINDS
+                         and inside[owner[tcomps] == i].all()
+                         and not np.isin(tcomps[owner[tcomps] == i], ids).all()]
+                ids = ids[~np.isin(owner[ids], whole)]
+                if len(ids) == 0:
+                    continue
                 regions.append(Region(_union(boxes[ids]), "figure_title", p.score))
                 owner[ids] = len(regions) - 1
     return regions, owner
@@ -2897,6 +2934,43 @@ def _missed_drawings(comps: list[int], boxes, labels, pm: PageMetrics) -> list[R
             if b[3] - b[1] >= 2 * pm.pitch + pm.char_lo]
 
 
+def _accents_to_their_letters(regions, owner, ink_labels, boxes, pm: PageMetrics) -> np.ndarray:
+    """A picture's small mark sitting on a letter of the text is its accent.
+
+    A picture's box can reach over a text line. The letters stay with the
+    text, but the breve of a "й" is a component of its own. It goes to the
+    letter right under it when no other ink of the picture is as near.
+    """
+    from page_segmentation.reflow import GRAPHIC_KINDS
+
+    graphic = np.array([r.kind in GRAPHIC_KINDS for r in regions] + [False])
+    text = np.array([r.is_text for r in regions] + [False])
+    hs, ws = boxes[:, 3] - boxes[:, 1], boxes[:, 2] - boxes[:, 0]
+    marks = np.nonzero(graphic[owner] & (np.maximum(hs, ws) < pm.char_lo))[0]
+    letters = np.nonzero(text[owner] & pm.is_char(hs))[0]
+    if len(marks) == 0 or len(letters) == 0:
+        return owner
+    out = owner.copy()
+    lb = boxes[letters]
+    for c in marks:
+        b = boxes[c]
+        drop = lb[:, 1] - b[3]
+        under = ((b[0] + b[2]) / 2 > lb[:, 0]) & ((b[0] + b[2]) / 2 < lb[:, 2]) & (lb[:, 1] > b[1])
+        near = np.nonzero(under & (drop <= pm.letter_gap))[0]
+        if len(near) == 0:
+            continue
+        k = near[np.argmin(drop[near])]
+        # the ink itself, not boxes: the box of a large drawing covers a lot
+        # of empty paper
+        g = max(int(drop[k]), 1)
+        around = ink_labels[max(0, b[1] - g):b[3] + g, max(0, b[0] - g):b[2] + g]
+        others = np.unique(around[around > 0]) - 1
+        if ((owner[others] == owner[c]) & (others != c)).any():
+            continue
+        out[c] = owner[letters[k]]
+    return out
+
+
 def _rows_back_to_text(regions, owner, ink_labels, boxes, pm: PageMetrics) -> np.ndarray:
     """Text set around a recovered drawing stays text.
 
@@ -2995,6 +3069,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     pm = _page_pitch_from_regions(pm, regions, owner, boxes, labels)
     regions, owner = _release_oversized(regions, owner, boxes, pm, (w, h))
     owner = _give_overlap_to_pictures(regions, owner, boxes, pm)
+    owner = _accents_to_their_letters(regions, owner, labels, boxes, pm)
     if second_pass:
         owner = _rows_back_to_text(regions, owner, labels, boxes, pm)
 

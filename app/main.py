@@ -117,7 +117,7 @@ def main(page: ft.Page):
             status.value = f"Cannot open {os.path.basename(path)}: {exc}"
             page.update()
             return
-        state["session"] = BookSession(doc, detector)
+        state["session"] = BookSession(doc, detector, syllables=True)
         state["index"] = 0
         n = len(doc)
         page_slider.max = max(2, n)
