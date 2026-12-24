@@ -2,7 +2,7 @@
 
 Works on shapes alone. A formula breaks before a relation or operator sign
 standing on its axis with clear paper on both sides, so roots and fractions
-are never cut. Signs: "=" is two flat strokes one above the other, "-" a
+are never cut, and no row ends inside a brace. Signs: "=" is two flat strokes one above the other, "-" a
 flat stroke with nothing above or below it (else it is a fraction bar), "+"
 a cross with empty corners, "<" and ">" two strokes meeting in a point. A minus in an exponent is off the axis; a sign
 following another sign or an opening bracket belongs to its number.
@@ -90,6 +90,42 @@ def _parts(labels: np.ndarray) -> list[tuple[tuple[int, int, int, int], np.ndarr
         ys, xs = np.nonzero(labels == c)
         b = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
         out.append((b, labels[b[1]:b[3], b[0]:b[2]] == c))
+    return out
+
+
+def _uprights(parts, char_h: float) -> list[tuple[int, int]]:
+    """(top, bottom) of the tall narrow strokes: braces, brackets, bars.
+
+    Large braces are often printed in pieces, one under the other: the first
+    curves at its top only, the last at its bottom only, both to one side.
+    The brackets of rows set tightly also stand under each other, but each
+    curves at both ends."""
+    def hook(rows, middle):  # to which side does this end curve?
+        x = np.arange(rows.shape[1])
+        c = [(r.sum(axis=0) * x).sum() / max(r.sum(), 1) for r in (rows, middle)]
+        off = (c[0] - c[1]) / rows.shape[1]
+        return 0 if abs(off) < 0.2 else 1 if off > 0 else -1
+
+    chains: list[tuple[list[int], list[tuple[int, int]]]] = []
+    for b, m in sorted(parts, key=lambda o: o[0][1]):
+        h, w = m.shape
+        if h < max(char_h, 2 * w):
+            continue
+        q = max(1, h // 5)
+        middle = m[2 * h // 5:3 * h // 5 + 1]
+        ends = hook(m[:q], middle), hook(m[-q:], middle)
+        for c, hooks in chains:
+            if min(b[2], c[2]) > max(b[0], c[0]) and 0 <= b[1] - c[3] <= char_h / 2:
+                c[:] = [min(b[0], c[0]), c[1], max(b[2], c[2]), b[3]]
+                hooks.append(ends)
+                break
+        else:
+            chains.append((list(b), [ends]))
+    out = [(b[1], b[3]) for b, m in parts if m.shape[0] >= max(char_h, 2 * m.shape[1])]
+    for c, hooks in chains:
+        (top, below), (above, bottom) = hooks[0], hooks[-1]
+        if len(hooks) > 1 and top == bottom != 0 and below != top and above != top:
+            out.append((c[1], c[3]))
     return out
 
 
@@ -237,6 +273,12 @@ def formula_rows(labels: np.ndarray, box, char_h: float) -> list[FormulaRow]:
             del edges[k]
         else:
             k += 1
+    uprights = _uprights(_parts(crop), char_h)
+
+    def through(y):  # a brace belongs to all its rows; the tail of a letter ends soon
+        return any(min(y - t, e - y) > char_h / 2 for t, e in uprights)
+
+    edges = [y for y in edges if not through(y)]
     rows = []
     for a, b in zip(edges, edges[1:]):
         axes: list[list[float]] = []
@@ -266,7 +308,7 @@ def formula_rows(labels: np.ndarray, box, char_h: float) -> list[FormulaRow]:
             lo, hi = a + int(up[-1]) + 1, a + int(down[0])
             least = int(ink[lo:hi].min())
             at = lo + np.nonzero(ink[lo:hi] == least)[0]
-            if least > char_h / 2:  # more than a speck or a tail
+            if least > char_h / 2 or through(int(at[len(at) // 2])):  # more than a speck or a tail
                 mixed = True
             else:
                 inner.append(int(at[len(at) // 2]))

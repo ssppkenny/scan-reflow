@@ -1301,6 +1301,50 @@ def _rescue_marks(built, owner, boxes, hs, pm: PageMetrics) -> None:
             built[bi][3][li] = built[bi][3][li] + [c]
 
 
+def _attach_limits(built, owner, boxes, hs, pm: PageMetrics) -> set[int]:
+    """Give the small letters under or over a line's ink to that line (in
+    place): the index of a sum or union, "n -> oo" under "lim". Returns them.
+
+    They are smaller than a letter and farther from the line than an accent,
+    so they were left out as specks; a speck is smaller than half a letter.
+    The nearest line wins, within its diacritic limit; what stands beside
+    an attached mark in the same row comes along.
+    """
+    placed = {c for _r, _ids, _rm, lc, _g in built for l in lc for c in l}
+    owned = {int(c) for _r, ids, _rm, _lc, _g in built for c in ids}
+    size = np.maximum(boxes[:, 2] - boxes[:, 0], hs)
+    cand = [c for c in range(len(boxes)) if c not in placed and (c in owned or owner[c] < 0)
+            and pm.char_lo / 2 <= size[c] < pm.char_lo]
+    lines = [(bi, li, boxes[l], geo) for bi, (_r, _ids, _rm, lc, geo) in enumerate(built)
+             for li, l in enumerate(lc) if (hs[l] >= pm.char_lo).any()]
+    home: dict[int, tuple[int, int]] = {}
+    for c in cand:
+        x0, y0, x1, y1 = boxes[c]
+        best = None
+        for bi, li, lb, geo in lines:
+            over = np.minimum(lb[:, 2], x1) - np.maximum(lb[:, 0], x0) >= (x1 - x0) / 2
+            near = over & (lb[:, 3] - lb[:, 1] >= pm.char_lo)
+            if not near.any():
+                continue
+            gap = float(np.maximum(np.maximum(lb[near, 1] - y1, y0 - lb[near, 3]), 0).min())
+            if gap <= geo.diacritic_limit and (best is None or gap < best):
+                best, home[c] = gap, (bi, li)
+    grown = True
+    while grown:
+        grown = False
+        for c in cand:
+            if c in home:
+                continue
+            for d in home:
+                a, b = boxes[c], boxes[d]
+                if _same_row(a, b) and max(a[0] - b[2], b[0] - a[2]) <= pm.letter_gap:
+                    home[c], grown = home[d], True
+                    break
+    for c, (bi, li) in home.items():
+        built[bi][3][li] = list(built[bi][3][li]) + [c]
+    return set(home)
+
+
 def _line_glyphs(comps: list[int], boxes: np.ndarray, accent_limit: float,
                  diacritic_limit: float | None = None, char_lo: float = 0.0) -> list[Glyph]:
     """Merge stacked pieces of one line into glyphs, ordered left to right.
@@ -1363,11 +1407,11 @@ def _line_glyphs(comps: list[int], boxes: np.ndarray, accent_limit: float,
 
 
 def _drop_floating_marks(glyphs: list[Glyph], is_char: np.ndarray, accent_limit: float,
-                         char_lo: float) -> list[Glyph]:
+                         char_lo: float, keep=frozenset()) -> list[Glyph]:
     """Drop specks: glyphs without a letter, smaller than a letter in both
     directions, floating farther than the accent limit from the band of
     the line's letters. Anything larger (an index row, a limit, a rule)
-    is content and stays."""
+    is content and stays, and so do the components in `keep`."""
     if not is_char.any() or not np.isfinite(accent_limit):
         return glyphs
     top = min(g.box[1] for g, c in zip(glyphs, is_char) if c)
@@ -1377,7 +1421,7 @@ def _drop_floating_marks(glyphs: list[Glyph], is_char: np.ndarray, accent_limit:
         x0, y0, x1, y1 = g.box
         return max(x1 - x0, y1 - y0) < char_lo and max(top - y1, y0 - bot, 0) > accent_limit
 
-    out = [g for g, c in zip(glyphs, is_char) if c or not speck(g)]
+    out = [g for g, c in zip(glyphs, is_char) if c or not speck(g) or not keep.isdisjoint(g.components)]
     return out or glyphs
 
 
@@ -3901,13 +3945,14 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         if missed:
             return analyze_page(gray, found + missed, second_pass=True)
     _rescue_marks(built, owner, boxes, hs, pm)
+    limits = _attach_limits(built, owner, boxes, hs, pm)
 
     for r, comp_ids, rm, line_comps, geo in built:
         lines_tmp = []
         for comps in line_comps:
             glyphs = _line_glyphs(comps, boxes, geo.accent_limit, geo.diacritic_limit, rm.char_lo)
             is_char = np.array([(hs[g.components] >= rm.char_lo).any() for g in glyphs])
-            glyphs = _drop_floating_marks(glyphs, is_char, geo.accent_limit, rm.char_lo)
+            glyphs = _drop_floating_marks(glyphs, is_char, geo.accent_limit, rm.char_lo, limits)
             gb = np.array([g.box for g in glyphs])
             is_char = np.array([(hs[g.components] >= rm.char_lo).any() for g in glyphs])
             # baseline and x-height from the letters' own bodies: a

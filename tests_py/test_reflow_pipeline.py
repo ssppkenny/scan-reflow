@@ -1623,6 +1623,48 @@ def test_short_words_of_a_tight_line_are_no_letter_spaced_word():
     assert joined((5, 0, 20), *[(1, 15, 4)] * 2, (4, 40, 20), (4, 40, 20)) == [7, 4, 4]  # an ellipsis
 
 
+def test_no_formula_row_ends_inside_a_brace():
+    import cv2
+
+    from page_segmentation.formulas import formula_rows
+
+    def rows(pieces):
+        im = np.zeros((200, 400), np.uint8)
+        for y in (20, 120):  # two rows "ooo = ooo"
+            for x in (60, 90, 120, 260, 290, 320):
+                cv2.circle(im, (x + 10, y + 20), 9, 1, 3)
+            im[y + 14:y + 17, 180:210] = im[y + 24:y + 27, 180:210] = 1
+        for piece in pieces:
+            cv2.polylines(im, [np.array(piece, np.int32)], False, 1, 3)
+        n, labels = cv2.connectedComponents(im)
+        return len(formula_rows(labels, (0, 0, 400, 200), 20.0))
+    whole = [(30, 10), (22, 16), (22, 90), (14, 98), (22, 106), (22, 180), (30, 186)]
+    top, mid, low = [(32, 10), (22, 18), (22, 70)], [(22, 76), (22, 90), (14, 98), (22, 106), (22, 118)], \
+        [(22, 124), (22, 178), (32, 186)]
+    bracket = [(30, 0), (22, 14), (20, 45), (22, 76), (30, 90)]
+    assert rows([]) == 2
+    assert rows([whole]) == 1
+    assert rows([top, mid, low]) == 1
+    assert rows([bracket, [(x, y + 98) for x, y in bracket]]) == 2  # a bracket in each row
+
+
+def test_a_small_index_belongs_to_the_sign_above_it():
+    from types import SimpleNamespace as NS
+
+    from page_segmentation.textlayout import _attach_limits, _LineGeometry
+
+    boxes = np.array([(100, 80, 120, 100), (130, 70, 155, 110), (165, 80, 185, 100),  # a line, its second sign large
+                      (100, 150, 120, 170), (165, 150, 185, 170),  # the next line
+                      (128, 115, 138, 127), (142, 119, 152, 123), (155, 115, 164, 127),  # "n -> 1" under the sign
+                      (110, 125, 114, 129),  # a speck
+                      (300, 115, 312, 127)])  # under nothing
+    hs = boxes[:, 3] - boxes[:, 1]
+    built = [(None, np.arange(5), None, [[0, 1, 2], [3, 4]], _LineGeometry(70.0, 30.0, 20.0))]
+    got = _attach_limits(built, np.full(len(boxes), -1), boxes, hs, NS(char_lo=16.0, letter_gap=5.0))
+    assert got == {5, 6, 7}
+    assert sorted(built[0][3][0]) == [0, 1, 2, 5, 6, 7] and built[0][3][1] == [3, 4]
+
+
 def test_a_tilt_is_no_paragraph_indent():
     from types import SimpleNamespace as NS
 

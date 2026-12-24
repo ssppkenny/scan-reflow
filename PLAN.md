@@ -456,6 +456,15 @@ Next, in this order:
     The page's paragraph indent no longer counts offsets below a word space (a tilted scan): archimedes 19, 266, 274,
     dvurog 9, 163, 224, Journey 185 better; Journey 273 worse (a list set in on both sides, one paragraph per line).
     Tried for 273 and left out: "lines that end at one place are a column of their own" (1 page right, 5 wrong: verse).
+40p. (done 2026-12-24) First run of kolmogorov.djvu (543 pages, f7118e6), now a learning book. Per 100 pages: lost 32,
+    shrunk 20, order 15, parted 61, merges 33, loose 381. User on the 24 sample pages: "very decent", one split brace.
+    Fixed: no formula row ends inside a brace, bracket or bar (23 formulas in four books; braces in pieces too); small
+    indices under a sum, union or lim stay with their line (58 marks in kolmogorov, lost 176 -> 131).
+    Left in kolmogorov, in this order: words of neighbouring lines mixed up in small print (16, 14, 155, 224); text and
+    formulas out of order (422, 311, 334); lost or drifting limits (69, 187); running heads in the text (about half of
+    the sample pages); "=" printed twice at a line break ("x = = lim"; 69, 187); braces 26, 209 (worn in the scan).
+40q. Measure on one core, with a quiet machine, where the time per page goes (DjVu, model, rules, reflow, Tesseract):
+    the user wants no performance problems on a phone; slow parts of our own go to Rust when the rules are stable.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
