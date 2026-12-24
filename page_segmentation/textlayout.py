@@ -2545,29 +2545,82 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
     return out
 
 
-def _join_punctuation(words: list[list[Glyph]], base, x_height: float) -> list[list[Glyph]]:
-    """A full stop or comma set loosely ends the word before it.
+def _mark_kind(g: Glyph, base, x_height: float) -> str | None:
+    """"low" (full stop, comma), "high" (quote, footnote mark) or "stacked"
+    (";", ":", "?", "!": a dot or comma on the base line, ink above it)."""
+    x0, y0, x1, y1 = g.box
+    line = base[0] * (x0 + x1) / 2 + base[1]
+    if x1 - x0 < x_height / 2 and y0 > line - x_height / 2:
+        return "low"
+    if x1 - x0 >= x_height or x1 - x0 >= y1 - y0:
+        return None
+    if y1 <= line - x_height / 2:
+        return "high"
+    if len(g.components) == 2 and abs(y1 - line) <= x_height / 2:
+        return "stacked"
+    return None
 
-    Such a mark stands alone in its "word", reaches no higher than half the
-    x-height, and is nearer to the word before it than to the next one (at a
-    line's end: no farther than the line's words are apart). The dots of an
-    ellipsis or a dotted line stand beside others and stay as they are."""
-    def mark(w):
-        x0, y0, x1, _y1 = w[0].box
-        line = base[0] * (x0 + x1) / 2 + base[1]
-        return len(w) == 1 and x1 - x0 < x_height / 2 and y0 > line - x_height / 2
+
+def _join_punctuation(words: list[list[Glyph]], base, x_height: float, boxes=None, labels=None) -> list[list[Glyph]]:
+    """Punctuation set loosely goes with the word it belongs to.
+
+    A full stop or comma ends the word before it. Such a mark stands alone in
+    its "word", reaches no higher than half the x-height, and is nearer to
+    the word before it than to the next one (at a line's end: no farther than
+    the line's words are apart). The dots of an ellipsis or a dotted line
+    stand beside others and stay as they are.
+    Colons, semicolons, question and exclamation marks set off by a thin
+    space end the word before them. Quotes and footnote marks go with the
+    nearer neighbour, at a line's end with the word before, at its start with
+    the word after. Where the two gaps are much alike, the quote's shape
+    tells: an opening one is heavier at its foot, a closing one at its top."""
+    def lower_part_is_a_dot(g):  # and not the stem of an "i"
+        if boxes is None:
+            return False
+        low = max((boxes[c] for c in g.components), key=lambda q: q[3])
+        return low[3] - low[1] < 0.6 * x_height
+
+    def kind(w):
+        kinds = [_mark_kind(g, base, x_height) for g in w]
+        if None in kinds or len(w) > 3 or any(
+                k == "stacked" and not lower_part_is_a_dot(g) for k, g in zip(kinds, w)):
+            return None
+        return "low" if kinds == ["low"] else kinds[0] if kinds[0] != "low" else None
+
+    def opens(w, before, after):
+        if _mark_kind(w[-1], base, x_height) == "low":
+            return False  # a stop or comma after it
+        if min(before, after) > 0.6 * max(before, after) and labels is not None:
+            x0, y0, x1, y1 = w[0].box
+            ink = np.isin(labels[y0:y1, x0:x1], np.asarray(w[0].components) + 1).sum(axis=1)
+            foot = float(ink[len(ink) // 2:].sum()) / max(1, int(ink.sum()))
+            if abs(foot - 0.5) > 0.05:
+                return foot > 0.5
+        return after < before
 
     ends = [(min(g.box[0] for g in w), max(g.box[2] for g in w)) for w in words]
     gaps = [b[0] - a[1] for a, b in zip(ends, ends[1:])]
-    marks = [mark(w) for w in words]
-    out = words[:1]
-    for i in range(1, len(words)):
+    marks = [kind(w) for w in words]
+    middle = float(np.median(gaps)) if gaps else 0.0
+    join = [False] * len(gaps)  # word i with word i + 1
+    for i, m in enumerate(marks):
         last = i + 1 == len(words)
-        if marks[i] and not marks[i - 1] and not (not last and marks[i + 1]) and (
-                gaps[i - 1] <= float(np.median(gaps)) if last else gaps[i - 1] < gaps[i]):
-            out[-1] = out[-1] + words[i]
+        if m == "low" and i and marks[i - 1] != "low" and not (not last and marks[i + 1] == "low"):
+            join[i - 1] |= gaps[i - 1] <= middle if last else gaps[i - 1] < gaps[i]
+        elif m == "stacked" and i:
+            join[i - 1] |= gaps[i - 1] <= 1.5 * middle
+        elif m == "high" and len(words) > 1:
+            if not last and (i == 0 or marks[i + 1] == "low" and _mark_kind(words[i][-1], base, x_height) == "low"
+                             or opens(words[i], gaps[i - 1], gaps[i])):  # (a quote that opens with an ellipsis)
+                join[i] |= gaps[i] <= 1.5 * middle
+            elif i:
+                join[i - 1] |= gaps[i - 1] <= 1.5 * middle
+    out = [list(words[0])] if words else []
+    for w, jn in zip(words[1:], join):
+        if jn:
+            out[-1].extend(w)
         else:
-            out.append(words[i])
+            out.append(list(w))
     return out
 
 
@@ -2626,6 +2679,75 @@ def _furniture_to_text(out: list, height: int) -> None:
                 and 2 * r.box[3] > b[1] + b[3] for b in heads):
             out[k] = text(r, r.lines)
     out.extend(more)
+
+
+def _is_page_number(glyphs: list[Glyph], x_height: float) -> bool:
+    """One to four glyphs on one line, all of one height, taller than "x"."""
+    if not 1 <= len(glyphs) <= 4:
+        return False
+    top, foot = [g.box[1] for g in glyphs], [g.box[3] for g in glyphs]
+    height = float(np.median(np.subtract(foot, top)))
+    return (height > 1.15 * x_height and max(top) - min(top) <= height / 5 and max(foot) - min(foot) <= height / 5
+            and all(g.box[2] - g.box[0] < height for g in glyphs))
+
+
+def _text_to_furniture(out: list) -> None:
+    """Running heads and page numbers the detector took for text.
+
+    - In the page's first row, a line beside a running head or a page number
+      is furniture too.
+    - A first line with a page number at one end, parted from the rest by
+      the line's widest gap (over twice the others), is a running head, also
+      when the detector boxed it with the paragraph below.
+    - A page number alone in the page's last row is a page number.
+    """
+    from page_segmentation.layout import FURNITURE_KINDS
+
+    text = [k for k, r in enumerate(out) if r.is_text and r.lines]
+    if not text or len(text) < 2 and len(out[text[0]].lines) < 2:
+        return
+    x_height = float(np.median([ln.x_height for k in text for ln in out[k].lines]))
+    first = min((ln.box for k in text for ln in out[k].lines), key=lambda b: b[1] + b[3])
+    last = max((ln.box for k in text for ln in out[k].lines), key=lambda b: b[1] + b[3])
+    if any(not r.is_text and r.box[1] < first[1] for r in out):
+        first = None  # under a picture
+    if any(not r.is_text and r.box[3] > last[3] for r in out):
+        last = None
+
+    def furniture(r, lines, kind):
+        return RegionLayout(_union([ln.box for ln in lines]), kind, r.score, True, lines, r.line_pitch)
+
+    def numbered(ln):
+        ws = ln.words
+        if len(ws) < 2:
+            return False
+        gaps = [b.box[0] - a.box[2] for a, b in zip(ws, ws[1:])]
+        for number, gap, rest in ((ws[0], gaps[0], gaps[1:]), (ws[-1], gaps[-1], gaps[:-1])):
+            if _is_page_number(number.glyphs, x_height) and gap > 2 * max(rest, default=2 * x_height):
+                return True
+        return False
+
+    if first is not None:
+        row = [k for k in text if _same_row(out[k].lines[0].box, first)]
+        known = any(out[k].kind in FURNITURE_KINDS for k in row)
+        for k in row:
+            r = out[k]
+            if r.kind in FURNITURE_KINDS:
+                continue
+            head, rest = r.lines[0], r.lines[1:]
+            if not rest and known and len(row) > 1:
+                out[k] = furniture(r, [head], "number" if _is_page_number(
+                    [g for w in head.words for g in w.glyphs], x_height) else "header")
+            elif len(row) == 1 and numbered(head):
+                out[k] = furniture(r, [head], "header")
+                if rest:
+                    out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
+    if last is not None:
+        row = [k for k in text if _same_row(out[k].lines[-1].box, last)]
+        r = out[row[0]] if len(row) == 1 else None
+        if r is not None and r.kind == "text" and len(r.lines) == 1 and len(r.lines[0].words) == 1 \
+                and _is_page_number(r.lines[0].words[0].glyphs, x_height):
+            out[row[0]] = furniture(r, r.lines, "number")
 
 
 def _merge_nested_text(out: list) -> None:
@@ -3751,7 +3873,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
 
         def make_line(glyphs, gb, base, xh, gaps):
             words, word_gaps = split_words(glyphs, gaps, rel * xh)
-            words = _join_punctuation(_join_letter_spaced(words, word_gaps, spaced_fence), base, xh)
+            words = _join_punctuation(_join_letter_spaced(words, word_gaps, spaced_fence), base, xh, boxes, labels)
             wl = [Word(_union([g.box for g in ws]), ws) for ws in words]
             if len(words) == 1 and base[0] != 0.0:
                 # one word cannot define a baseline direction (letter shapes
@@ -3781,6 +3903,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         out.append(RegionLayout(rbox, r.kind, r.score, True, lines, pitch))
 
     _furniture_to_text(out, h)
+    _text_to_furniture(out)
     _split_framed_lines(out, pm)
     _verify_captions(out, pm)
     _infer_captions(out, pm)

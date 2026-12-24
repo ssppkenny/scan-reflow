@@ -1539,6 +1539,55 @@ def test_a_loose_comma_ends_the_word_before_it():
     assert sizes(word(0), dot(50), word(60)) == [3, 1, 3]  # nearer to the next word
     assert sizes(word(0), dot(40), dot(50), dot(60), word(80)) == [3, 1, 1, 1, 3]  # an ellipsis
 
+    def quote(x):
+        return [Glyph((x, 72, x + 5, 82), [0])]
+
+    assert sizes(word(0), quote(50), word(60), quote(100), word(125)) == [3, 5, 3]  # a word in quotes
+    assert sizes(quote(0), word(12), word(60), quote(100)) == [4, 4]  # at a line's start and end
+    stop = quote(40) + [Glyph((46, 96, 50, 100), [0])]  # a footnote mark and a full stop
+    assert sizes(word(0), stop, word(58)) == [5, 3]
+    boxes = np.array([(0, 0, 4, 4), (40, 86, 44, 90), (40, 96, 44, 100), (43, 78, 46, 81), (42, 86, 46, 100)])
+
+    def marks(second, *others):
+        words = [word(0), [Glyph((40, 78, 46, 100), list(second))], *others]
+        return [len(w) for w in _join_punctuation(words, (0.0, 100.0), 20.0, boxes)]
+    assert marks((1, 2), word(54)) == [4, 3]  # a colon, though the next word is nearer
+    assert marks((3, 4), word(60)) == [3, 1, 3]  # an "i" is a word
+
+
+def test_running_heads_and_page_numbers_leave_the_text():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _text_to_furniture
+
+    def line(y, *starts, n=5, h=20):
+        words = []
+        for x in starts:
+            gl = [Glyph((x + 14 * k, y - (h if k % 2 else 16), x + 14 * k + 11, y), [0]) for k in range(n)]
+            words.append(Word((x, y - h, x + 14 * n - 3, y), gl))
+        return Line((starts[0], y - h, words[-1].box[2], y), (0.0, float(y)), 16.0, words)
+
+    def number(y, x):
+        return Word((x, y - 24, x + 25, y), [Glyph((x, y - 24, x + 11, y), [0]), Glyph((x + 14, y - 24, x + 25, y), [0])])
+
+    def region(*lines, kind="text"):
+        b = [ln.box for ln in lines]
+        return RegionLayout((min(q[0] for q in b), b[0][1], max(q[2] for q in b), b[-1][3]), kind, 1.0, True, list(lines))
+
+    head = line(50, 100, 190, 280)
+    numbered = Line((100, 26, 525, 50), (0.0, 50.0), 16.0, head.words + [number(50, 500)])
+    body = [line(y, 100, 190, 280, 370, 460) for y in (120, 160, 200)]
+    foot = Line((300, 276, 325, 300), (0.0, 300.0), 16.0, [number(300, 300)])
+
+    def kinds(*regions):
+        out = list(regions)
+        _text_to_furniture(out)
+        return sorted((r.kind, len(r.lines)) for r in out)
+    assert kinds(region(numbered), region(*body), region(foot)) == [("header", 1), ("number", 1), ("text", 3)]
+    assert kinds(region(numbered, *body)) == [("header", 1), ("text", 3)]  # boxed with the paragraph
+    assert kinds(region(head), region(*body)) == [("text", 1), ("text", 3)]  # no number: may be a heading
+    beside = region(Line((500, 26, 525, 50), (0.0, 50.0), 16.0, [number(50, 500)]), kind="number")
+    assert kinds(region(head), beside, region(*body)) == [("header", 1), ("number", 1), ("text", 3)]
+    assert kinds(region(*body), region(line(300, 100, n=3))) == [("text", 1), ("text", 3)]  # a last short word
+
 
 def test_breaks_are_counted_when_the_readers_boxes_lag_behind():
     from page_segmentation.syllables import available, set_breaks

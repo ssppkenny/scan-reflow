@@ -38,7 +38,8 @@ Checks, per pair of components that the reflow placed in different units
   within the lower three quarters of the letter gaps; a merge is a word
   holding a gap within the upper three quarters of the word gaps. Gaps in between are
   doubtful and not counted. Letter-spaced words (most of their gaps are
-  word gaps) are no merges.
+  word gaps) are no merges, nor are quotes, stops and footnote marks set
+  off from their word by a thin space.
 
 A page fails on any violation; the report lists the worst pairs with
 crops of the source and of the output.
@@ -165,6 +166,8 @@ def word_errors(layout, boxes, typical, skip_kinds):
     """(splits, merges) of the layout's words against the ink's own gaps."""
     import numpy as np
 
+    from page_segmentation.textlayout import _mark_kind
+
     letter, word = typical
     splits, merges = [], []
     for r in layout.regions:
@@ -179,7 +182,11 @@ def word_errors(layout, boxes, typical, skip_kinds):
                     splits.append({"gap": round(gap, 2), "box": [int(v) for v in (
                         a.box[0], min(a.box[1], b.box[1]), b.box[2], max(a.box[3], b.box[3]))]})
             for wd in ln.words:
-                gb = np.array([g.box for g in wd.glyphs], dtype=np.float64)
+                glyphs = list(wd.glyphs)
+                for end in (0, -1):
+                    while glyphs and _mark_kind(glyphs[end], ln.baseline, ln.x_height):
+                        glyphs.pop(end)
+                gb = np.array([g.box for g in glyphs], dtype=np.float64)
                 if len(gb) < 2:
                     continue
                 gaps = (gb[1:, 0] - np.maximum.accumulate(gb[:, 2])[:-1]) / h

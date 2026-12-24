@@ -430,8 +430,19 @@ Next, in this order:
     Full check: pages with something shrunk or cut Journey 42 -> 38, functions 34 -> 19, archimedes 11 -> 9,
     dvurog 12 -> 11; torn archimedes 16 -> 14; joined archimedes 23 -> 24 (266); all else equal.
     No check sees a formula placed before its sentence: look at pages.
-40k. First run on an unseen book (littlewood) on the commit of 40j, reported before any change.
-    Then archimedes1 (same series as archimedes) after the fixes, magistr last.
+40k. (done 2026-12-24) First run on an unseen book, littlewood, on the commit of 40j: per 100 pages lost 4, neighbours 9,
+    order 6, joined 2, parted 27, loose 586, shrunk or cut 4: like the learning books. The user read 12 random pages:
+    "look good". From now on littlewood is a learning book. Next unseen: archimedes1 (same series as archimedes)
+    after the fixes, magistr last.
+40l. (done 2026-12-24) What littlewood showed, and the other books had too:
+    - running heads and page numbers taken for text (`_text_to_furniture`): dvurog 77, archimedes 30, functions 7,
+      littlewood about 30;
+    - quotes, ";", ":", "?" and footnote marks set off by a thin space stay with their word (`_join_punctuation`);
+      a quote between two like gaps is told by its shape. check-neighbours no longer counts such a gap as a merge.
+    Full check: parted littlewood 39 -> 27, EPUB dvurog 2998 -> 2970; loose rows littlewood 844 -> 896 (fewer places
+    to break a line), others within 3; no other measure worse in total.
+    Still seen: ";" with a long tail not joined; "waste-d", "infinitel-y", "text--book", "halfunconsciously";
+    a footnote run on from the text (113), limits of an integral adrift (143).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
