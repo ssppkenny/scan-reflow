@@ -998,6 +998,84 @@ def test_tight_formula_rows_are_not_mixed():
     assert len(rows) == 2 and rows[0].box[3] <= 131 and rows[1].box[1] >= 124
 
 
+def test_limits_are_no_row_of_their_own():
+    from page_segmentation.formulas import formula_rows
+
+    # "a = S b" with "n=0" under the sum: its small "=" stands on no axis
+    limit = [("box", 282, 134, 290, 146), ("box", 294, 136, 310, 138), ("box", 294, 141, 310, 143), ("box", 314, 134, 322, 146)]
+    marks = [_letter(100), ("=", 150, 100), ("box", 285, 80, 319, 130), _letter(400), *limit]
+    rows = formula_rows(_formula(*marks), (80, 60, 420, 160), 22.0)
+    assert len(rows) == 1 and [r for _, r in rows[0].cuts] == [1]
+
+
+def test_formulas_part_at_commas_and_words_but_tables_do_not():
+    from page_segmentation.formulas import SEPARATE, formula_rows
+
+    def cuts(*marks):
+        return [r for row in formula_rows(_formula(*marks), (80, 60, 890, 140), 22.0) for _, r in row.cuts]
+
+    def comma(x):
+        return ("box", x - 3, 106, x + 3, 118)
+    pair = [_letter(100), _letter(120), comma(135), _letter(200), _letter(220), comma(235), _letter(300), _letter(320)]
+    assert cuts(*pair) == [SEPARATE] * 2  # a list without any sign
+    assert cuts(*[_letter(100 + 60 * k) for k in range(8)]) == []  # a row of numbers
+    # two formulas with words between them; no break inside the first "="
+    words = [_letter(100), ("=", 135, 100), _letter(170), _letter(280), _letter(300), _letter(320),
+             _letter(430), ("=", 465, 100), _letter(500)]
+    assert cuts(*words).count(SEPARATE) == 2
+
+
+def test_an_angle_is_a_relation():
+    from page_segmentation.formulas import _is_angle
+
+    img = np.zeros((40, 40), np.uint8)
+    cv2.polylines(img, [np.array([[5, 8], [34, 20], [5, 32]])], False, 255, 2)
+    ys, xs = np.nonzero(img)
+    m = img[ys.min():ys.max() + 1, xs.min():xs.max() + 1] > 0
+    assert _is_angle(m) and _is_angle(m[:, ::-1])
+    assert not _is_angle(np.ones((20, 20), bool)) and not _is_angle(m.T)
+
+
+def test_prose_is_told_from_tightly_set_symbols():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _is_prose, _rows_of
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=6, word_gap_hi=30, pitch=40)
+    prose = [(100 + 18 * k + 20 * (k // 5), 100, 115 + 18 * k + 20 * (k // 5), 120) for k in range(15)]
+    symbols = [(100 + 18 * k, 150 + 8 * (k % 2), 115 + 18 * k, 170 + 8 * (k % 2)) for k in range(12)]  # a1b1...
+    boxes = np.array(prose + symbols)
+    rows = _rows_of(np.arange(len(boxes)), boxes, pm)
+    assert [len(r) for r in rows] == [15, 12]
+    everything = np.arange(len(boxes))
+    assert [_is_prose(r, everything, boxes, pm) for r in rows] == [True, False]
+    bar = np.vstack([boxes, [(95, 90, 460, 92)]])  # the words are a denominator
+    assert not _is_prose(rows[0], np.arange(len(bar)), bar, pm)
+    equals = np.vstack([boxes, [(450, 105, 474, 108), (450, 112, 474, 115)]])
+    assert not _is_prose(np.append(rows[0], [27, 28]), everything, equals, pm)
+
+
+def test_prose_in_a_formula_box_does_not_pass_the_formula():
+    from page_segmentation.layout import Region
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _formula_lines_to_text
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=6, word_gap_hi=30, pitch=40)
+
+    def line(y):
+        return [(100 + 18 * k + 20 * (k // 5), y, 115 + 18 * k + 20 * (k // 5), y + 20) for k in range(15)]
+    formula = [(200, 160, 215, 180), (225, 165, 249, 168), (225, 172, 249, 175), (260, 160, 275, 180)]
+    boxes = np.array(line(100) + formula + line(220))
+    owner = np.array([0] * 19 + [1] * 15)
+    box = Region((100, 100, 410, 180), "formula", 1.0)
+    # the only text is below the formula: the sentence stays with it
+    after = _formula_lines_to_text([box, Region((100, 220, 410, 240), "text", 1.0)], owner, boxes, pm)
+    assert (after == owner).all()
+    # text above: the sentence joins it
+    above = np.vstack([boxes[:19], line(60)])
+    after = _formula_lines_to_text([box, Region((100, 60, 410, 80), "text", 1.0)], owner, above, pm)
+    assert (after[:15] == 1).all() and (after[15:19] == 0).all()
+
+
 def test_wide_formula_is_broken_and_loses_nothing():
     from page_segmentation.formulas import formula_rows
     from page_segmentation.textlayout import PageLayout, RegionLayout

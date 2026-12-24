@@ -419,6 +419,19 @@ Next, in this order:
     361 -> 353; dvurog lost 44 -> 42, EPUB 3033 -> 2998, loose 657 -> 680.
     Not done on purpose: text boxes inside a picture (only functions 40 and Journey 290 of 1297 pages are torn by them).
     Leftover: Journey 11 (two titles joined with the entry before), a running foot on pages numbered at the top is kept.
+40j. (done 2026-12-24) Formulas shrunk at phone width (72 in four books), each looked at:
+    - limits under sums and integrals are no row of their own (signs of the script size, signs in the cells of a
+      binomial): the formula keeps its break places and its limits;
+    - break places after a comma or semicolon also without signs, at words between formulas, before "<" and ">";
+      never between the columns of a matrix or table, after a sign, or before an ellipsis;
+    - rows of prose in a formula box go back to the text (functions 62, archimedes 266, 285, 320),
+      never past the formula itself (dvurog 430 stays small: its sentence would follow its formula).
+    Stay small: matrices, continued fractions, long roots, tables.
+    Full check: pages with something shrunk or cut Journey 42 -> 38, functions 34 -> 19, archimedes 11 -> 9,
+    dvurog 12 -> 11; torn archimedes 16 -> 14; joined archimedes 23 -> 24 (266); all else equal.
+    No check sees a formula placed before its sentence: look at pages.
+40k. First run on an unseen book (littlewood) on the commit of 40j, reported before any change.
+    Then archimedes1 (same series as archimedes) after the fixes, magistr last.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

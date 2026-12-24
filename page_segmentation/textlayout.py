@@ -1827,7 +1827,89 @@ def _formula_lines_to_text(regions, owner, boxes, pm: PageMetrics) -> np.ndarray
         if not hugs and left_inset > indent + pm.word_gap_hi:
             continue
         owner[comps] = near
+    # rows of prose in a formula box (several lines, a line with a fraction, a
+    # line right under a heading) that start or end where the column's lines do;
+    # none may pass what stays in the box: the formula would precede its sentence
+    for k, r in enumerate(regions):
+        if r.kind != "formula":
+            continue
+        block = np.nonzero(owner == k)[0]
+        moves = []  # (row, text region)
+        for row in _rows_of(block, boxes, pm):
+            x0, y0, x1, y1 = _union(boxes[row])
+            if y1 - y0 > 2 * pm.pitch or not _is_prose(row, block, boxes, pm):
+                continue
+            cols = [i for i in text if min(regions[i].box[2], x1) > max(regions[i].box[0], x0)]
+            if not cols:
+                continue
+            near = min(cols, key=lambda i: max(regions[i].box[1] - y1, y0 - regions[i].box[3], 0))
+            left = min((regions[i].box[0] for i in cols if regions[i].box[0] >= col_left - pm.word_gap_hi),
+                       default=regions[near].box[0])
+            right = max(regions[i].box[2] for i in cols)
+            if x0 - left <= indent + pm.word_gap_hi or right - x1 <= pm.word_gap_hi:
+                moves.append((row, near))
+        while moves:
+            stay = np.setdiff1d(block, np.concatenate([row for row, _ in moves]))
+            cy = (boxes[stay, 1] + boxes[stay, 3]) / 2.0
+            free = []
+            for row, near in moves:
+                _, y0, _, y1 = _union(boxes[row])
+                below = regions[near].box[1] + regions[near].box[3] > y0 + y1
+                if not (cy > y1 if below else cy < y0).any():
+                    free.append((row, near))
+            if len(free) == len(moves):
+                break
+            moves = free
+        for row, near in moves:
+            owner[row] = near
     return owner
+
+
+def _rows_of(comps, boxes, pm: PageMetrics) -> list[np.ndarray]:
+    """Components in rows parted by clear paper; marks go with the nearest row."""
+    b = boxes[comps]
+    letter = b[:, 3] - b[:, 1] >= pm.char_lo
+    if not letter.any():
+        return []
+    rows: list[list[int]] = []  # [top, bottom]
+    for y0, y1 in sorted((int(q[1]), int(q[3])) for q in b[letter]):
+        if rows and y0 < rows[-1][1]:
+            rows[-1][1] = max(rows[-1][1], y1)
+        else:
+            rows.append([y0, y1])
+    cy = (b[:, 1] + b[:, 3]) / 2.0
+    at = np.argmin([np.maximum(np.maximum(t - cy, cy - u), 0) for t, u in rows], axis=0)
+    return [comps[at == i] for i in range(len(rows))]
+
+
+def _is_prose(row, block, boxes, pm: PageMetrics) -> bool:
+    """Do most letters of a row stand in words of four letters or more, most
+    of them on the base line? (Tightly set symbols have indices and brackets.)
+    A row with an "=" is a formula; so are words over or under a bar of the
+    `block` the row is from."""
+    def strokes(b):
+        return b[(b[:, 2] - b[:, 0] >= 2.5 * (b[:, 3] - b[:, 1])) & (b[:, 2] - b[:, 0] >= pm.char_h / 2)]
+
+    b, flat = boxes[row], strokes(boxes[row])
+    for p in flat:
+        w = p[2] - p[0]
+        both = np.minimum(flat[:, 2], p[2]) - np.maximum(flat[:, 0], p[0]) >= 0.8 * np.maximum(flat[:, 2] - flat[:, 0], w)
+        if (both & (flat[:, 1] >= p[3]) & (flat[:, 3] - p[1] <= w)).any():
+            return False
+    b = b[b[:, 3] - b[:, 1] >= pm.char_lo]
+    b = b[np.argsort(b[:, 0])]
+    if len(b) < 2:
+        return False
+    ends = np.maximum.accumulate(b[:, 2])
+    word = np.concatenate([[0], np.cumsum(b[1:, 0] - ends[:-1] > pm.letter_gap)])
+    size = np.bincount(word)
+    base = np.sort(b[:, 3])[(len(b) - 1) // 2]  # some letter's foot
+    on_line = np.abs(b[:, 3] - base) <= pm.char_h / 5
+    for x0, y0, x1, y1 in strokes(boxes[block]):
+        near = np.maximum(b[:, 1] - y1, y0 - b[:, 3])
+        on_line &= ~((b[:, 0] < x1) & (b[:, 2] > x0) & (near >= 0) & (near <= pm.char_h))
+    on_line = np.bincount(word, on_line)
+    return bool(2 * size[(on_line >= 4) & (2 * on_line > size)].sum() > len(b))
 
 
 def _absorb_inline_blocks(regions, owner, ink_labels, boxes, pm: PageMetrics):

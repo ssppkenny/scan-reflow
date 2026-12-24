@@ -4,7 +4,7 @@ Works on shapes alone. A formula breaks before a relation or operator sign
 standing on its axis with clear paper on both sides, so roots and fractions
 are never cut. Signs: "=" is two flat strokes one above the other, "-" a
 flat stroke with nothing above or below it (else it is a fraction bar), "+"
-a cross with empty corners. A minus in an exponent is off the axis; a sign
+a cross with empty corners, "<" and ">" two strokes meeting in a point. A minus in an exponent is off the axis; a sign
 following another sign or an opening bracket belongs to its number.
 """
 from __future__ import annotations
@@ -16,6 +16,10 @@ import numpy as np
 __all__ = ["FormulaRow", "formula_rows", "break_row"]
 
 SEPARATE, RELATION, OPERATOR, INSIDE = 0, 1, 2, 3  # the lower, the better the place to break
+# signs of the script size are 0.6-0.8 of the "=" of their row wide, full "+" and "-" 0.8 or more
+# (four books); an "=" compares with its like, between 0.7 and 1
+WAVE = 0.03  # the strokes of "=" stray up to 0.014 of their width from a line, those of "~" 0.047 or more
+SCRIPT = {RELATION: 0.85, OPERATOR: 0.8}
 
 
 @dataclass(frozen=True)
@@ -38,6 +42,24 @@ def _is_cross(m: np.ndarray) -> bool:
     corners = m[:q, :r].any() or m[:q, -r:].any() or m[-q:, :r].any() or m[-q:, -r:].any()
     # one full stroke across and one down
     return not corners and m[q:h - q].mean(axis=1).max() > 0.8 and m[:, r:w - r].mean(axis=0).max() > 0.8
+
+
+def _is_angle(m: np.ndarray) -> bool:
+    """"<" or ">": two straight strokes that meet in a point at mid-height,
+    each height crossed once, the ends as far out as the point is in."""
+    h, w = m.shape
+    if min(h, w) < 5 or not 0.6 <= w / h <= 1.7:
+        return False
+    runs = [_runs(r) for r in m]
+    if any(len(r) != 1 for r in runs):
+        return False
+    x = np.array([(r[0][0] + r[0][1]) / 2 for r in runs])
+    if x[0] < x[h // 2]:
+        x = w - x
+    # the ends right, the point left, both strokes straight
+    y = np.abs(np.arange(h) - (h - 1) / 2) / ((h - 1) / 2)
+    k, x0 = np.polyfit(y, x, 1)
+    return k > 0.5 * w and np.abs(x - (k * y + x0)).max() <= 0.15 * w
 
 
 def _bracket(m: np.ndarray, char_h: float) -> int:
@@ -87,26 +109,60 @@ def _signs(parts, char_h: float, reach: float = np.inf) -> list[tuple[int, int, 
                 width = max(o[2], b[2]) - min(o[0], b[0])
                 if min(o[2], b[2]) - max(o[0], b[0]) >= 0.8 * width and o[3] - b[1] <= width:
                     signs.append((min(b[0], o[0]), max(b[2], o[2]), (b[1] + o[3]) / 2, RELATION))
+        elif not near and min(m.shape) >= char_h / 2 and _is_angle(m):
+            signs.append((b[0], b[2], (b[1] + b[3]) / 2, RELATION))
         elif not near and min(m.shape) >= char_h / 2 and _is_cross(m):  # not a multiplication dot
             signs.append((b[0], b[2], (b[1] + b[3]) / 2, OPERATOR))
     return signs
 
 
+def _wave(m: np.ndarray) -> float:
+    """How far a flat stroke strays from a straight line, in its widths."""
+    ink = m.any(axis=0)
+    x = np.nonzero(ink)[0]
+    if len(x) < 3:
+        return 0.0
+    y = (m * np.arange(m.shape[0])[:, None]).sum(axis=0)[ink] / m.sum(axis=0)[ink]
+    return float(np.sqrt(np.mean((y - np.polyval(np.polyfit(x, y, 1), x)) ** 2))) / m.shape[1]
+
+
+def _full_size(signs, parts):
+    """Without the signs of the script size: they stand in limits and
+    exponents, not on an axis of their own. The "=" gives the full size
+    ("<" and "~" are often set wider), else the widest sign."""
+    def equals(s):
+        strokes = [m for b, m in parts if s[0] <= b[0] < s[1] and b[2] <= s[1] and abs(b[1] - s[2]) <= s[1] - s[0]
+                   and b[2] - b[0] >= 2.5 * (b[3] - b[1])]
+        return s[3] == RELATION and len(strokes) >= 2 and max(_wave(m) for m in strokes) < WAVE
+    full = max([s[1] - s[0] for s in signs if equals(s)] or [s[1] - s[0] for s in signs] or [0])
+    return [s for s in signs if s[1] - s[0] >= SCRIPT[s[3]] * full]
+
+
 def _cuts(labels: np.ndarray, x0: int, char_h: float) -> tuple[tuple[int, int], ...]:
     """Break places of one row; `labels` is its crop, starting at page column `x0`."""
     parts = _parts(labels)
-    signs = _signs(parts, char_h)
-    if not signs:
-        return ()
-    # the axis: the equals signs', else the widest sign's (exponents are small)
-    eq = [s[2] for s in signs if s[3] == RELATION]
-    axis = float(np.median(eq)) if eq else max(signs, key=lambda s: s[1] - s[0])[2]
-    signs = sorted(s for s in signs if abs(s[2] - axis) <= char_h / 4)
+    signs = _full_size(_signs(parts, char_h), parts)
+    if signs:
+        # the axis: the equals signs', else the widest sign's (exponents are small)
+        eq = [s[2] for s in signs if s[3] == RELATION]
+        axis = float(np.median(eq)) if eq else max(signs, key=lambda s: s[1] - s[0])[2]
+        signs = sorted(s for s in signs if abs(s[2] - axis) <= char_h / 4)
+    else:  # a list: the middle of its letters
+        letters = [(b[1] + b[3]) / 2 for b, _ in parts if b[3] - b[1] >= 0.75 * char_h]
+        if not letters:
+            return ()
+        axis = float(np.median(letters))
     clear = _runs(~(labels > 0).any(axis=0))
     brackets = [(b, _bracket(m, char_h)) for b, m in parts]
 
     def last_before(x):
         return max((b for b, _ in parts if b[2] <= x), key=lambda b: b[2], default=None)
+
+    def depth(x):
+        return sum(k for b, k in brackets if b[2] <= x)
+
+    def on_axis(x0, x1):  # letters or a fraction bar; not the cells of a matrix
+        return any(b[0] < x1 and b[2] > x0 and b[1] <= axis + char_h / 4 and b[3] >= axis - char_h / 4 for b, _ in parts)
 
     cuts, beside = [], []
     for s in signs:
@@ -119,14 +175,35 @@ def _cuts(labels: np.ndarray, x0: int, char_h: float) -> tuple[tuple[int, int], 
         if before is None or any(o[0] <= before[0] and before[2] <= o[1] for o in signs) \
                 or any(b == before and k == 1 for b, k in brackets):
             continue
-        depth = sum(k for b, k in brackets if b[2] <= s[0])
-        cuts.append(((left[0] + left[1]) // 2, INSIDE if depth > 0 else s[3]))
+        cuts.append(((left[0] + left[1]) // 2, INSIDE if depth(s[0]) > 0 else s[3]))
     # two formulas in one row: a comma or semicolon (a small mark all below
-    # the axis) and a space wider than any beside a sign
-    for a, b in clear:
+    # the axis) and a space wider than any beside a sign, or words between
+    # them ("or simply") with a space of two letters
+    def small(b):
+        return b is not None and 2 * (b[2] - b[0]) < char_h and b[3] - b[1] < 0.75 * char_h and b[1] > axis
+
+    def is_sign(b):  # "=", "+" and the strokes of a "±" too
+        if any(o[0] <= b[0] and b[2] <= o[1] for o in signs):
+            return True
+        near = [o for o, _ in parts if min(o[2], b[2]) > max(o[0], b[0])]
+        bar = any(0 <= b[1] - o[3] <= char_h for o in near) and any(0 <= o[1] - b[3] <= char_h for o in near)
+        return b[2] - b[0] >= 2.5 * (b[3] - b[1]) and not bar
+
+    wide = max(beside, default=char_h)
+    spaces = [(a, b) for a, b in clear if a > 0 and b < labels.shape[1] and b - a > wide and depth(b) <= 0]
+    found = []
+    for a, b in spaces:
         mark = last_before(a)
-        if beside and a > 0 and b < labels.shape[1] and b - a > max(beside) and mark is not None \
-                and mark[2] - mark[0] < char_h / 2 and mark[1] > axis:
+        after = min((o for o, _ in parts if o[0] >= b), key=lambda o: o[0])
+        if mark is None or is_sign(mark) or small(after):
+            continue  # an ellipsis stays with what it goes on from
+        dot = last_before(mark[0])  # a comma may end an ellipsis; its last dot does not
+        ends = small(mark) and not (small(dot) and 2 * (mark[3] - mark[1]) < 3 * (dot[3] - dot[1]))
+        words = signs and b - a > 2 * max(wide, char_h) and on_axis(a - char_h, a) and on_axis(b, b + char_h)
+        if ends or words:
+            found.append((a, b))
+    if signs or 2 * len(found) > len(spaces):  # else a table: its columns stay together
+        for a, b in found:
             cuts = [c for c in cuts if not a <= c[0] <= b] + [((a + b) // 2, SEPARATE)]
     return tuple((x0 + x, rank) for x, rank in sorted(set(cuts)))
 
@@ -138,7 +215,8 @@ def formula_rows(labels: np.ndarray, box, char_h: float) -> list[FormulaRow]:
     Rows are apart by more than half a letter (the parts of a fraction are
     closer). Rows set tighter show by their signs: signs more than a letter
     apart in height stand on different axes, and the rows part where the
-    least ink lies between (signs inside a fraction do not count). When too much ink lies there, the row gets no
+    least ink lies between (signs inside a fraction, in the cells of a binomial
+    or matrix, or of the script size do not count). When too much ink lies there, the row gets no
     break places: a cut would mix the two.
     """
     x0, y0, x1, y1 = (int(v) for v in box)
@@ -169,7 +247,16 @@ def formula_rows(labels: np.ndarray, box, char_h: float) -> list[FormulaRow]:
             return any(2 * (min(o[2], s[1]) - max(o[0], s[0])) >= s[1] - s[0] and o[2] - o[0] > 1.5 * (s[1] - s[0])
                        and abs((o[1] + o[3]) / 2 - s[2]) <= 3 * char_h for o in bars)
 
-        for cy in sorted(s[2] for s in _signs(parts, char_h, reach=char_h / 2) if not in_fraction(s)):
+        signs = _full_size(_signs(parts, char_h, reach=char_h / 2), parts)
+        brackets = [(o, _bracket(m, char_h)) for o, m in parts]
+
+        def in_cell(s):
+            """Above or below the middle of the bracket around it (a binomial, a matrix)?"""
+            off = [(o, k) for o, k in brackets if k and o[1] < s[2] < o[3]
+                   and abs((o[1] + o[3]) / 2 - s[2]) > char_h / 2]
+            return any(k > 0 and o[2] <= s[0] for o, k in off) and any(k < 0 and o[0] >= s[1] for o, k in off)
+
+        for cy in sorted(s[2] for s in signs if not in_fraction(s) and not in_cell(s)):
             if axes and cy - axes[-1][-1] <= char_h:
                 axes[-1].append(cy)
             else:
