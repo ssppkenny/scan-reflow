@@ -379,14 +379,24 @@ Next, in this order:
     Leftover: a speck after the last letter taken for a hyphen (dvurog 468); fractions and page numbers taken for
     captions (archimedes 36, 199); heading «Глава пятнадцатая» joined to the text (archimedes 11, older); about
     20 smudged hyphens not recognised; the check does not see where formulas and pictures are placed.
-40h. (in work) Special rules reviewed against overfitting: counted on which of the 977 pages each of 28 layout steps
+40h. (done 2026-12-24) Special rules reviewed against overfitting: counted on which of the 977 pages each of 28 layout steps
     changes anything (10 minutes, one pass), rare ones switched off on their own pages and looked at.
     - removed: `_drop_frame_pieces` (2 pages, no gain, deleted ink) and `_letterless_to_pictures` (1 page; would turn
       a heading in large capitals into a picture);
     - repaired: `_release_oversized` measures a title by its own letters (dvurog 36 lost its first letter);
     - kept, rare but general: `_furniture_to_text` (a whole page taken for a page number, dvurog 493),
       `_rows_back_to_text`, `_accents_to_their_letters`, `_contents_entries`.
-    Still to look at: the steps acting on 7-20 pages.
+    - repaired: `_split_at_gutters` cut short paragraphs in two where an inline formula stood between the words
+      (functions 63, 85, archimedes 192): the strip must be free of other blocks' ink, and fractions make no third row;
+    - repaired: `_contents_entries` took the edge of the descriptions for the page numbers (dvurog 492): the column
+      comes from the rows with dots, and a row further left starts a new entry;
+    - kept after switching off and looking: `_missed_drawings`, `_split_framed_lines`, `_give_overlap_to_pictures`,
+      `_merge_nested_text`, `_extend_captions`, `_infer_display_lines`, `_unite_blocks`,
+      `_join_fractions_across_regions`, `_verify_captions` (check-phone counts no captions, so its numbers mislead here).
+    Leftover: table of brackets torn (functions 40), a left brace torn from its cases (functions 104), letter-spaced
+    headings lose the space between their words (archimedes 109, 288).
+    Full check of the three books: nothing worse but one loose row (dvurog 492); parted 118 -> 100, joined 69 -> 63,
+    order 33 -> 30, EPUB 3049 -> 3033, word merges 189 -> 188.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

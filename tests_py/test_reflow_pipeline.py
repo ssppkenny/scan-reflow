@@ -1127,6 +1127,75 @@ def test_contents_entries_keep_their_page_numbers():
     assert len(right) == 2 and right[0] == right[1] == max(p.dst[2] for p in res.placements)
 
 
+def test_descriptions_in_the_contents_keep_their_last_words():
+    """Titles with dots and a page number, each with rows of description that
+    end short of the page numbers and outnumber the titles."""
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _contents_entries
+
+    n = iter(range(10000))
+
+    def line(base, *words):
+        ws = []
+        for x, k, w, h, step in words:
+            gl = [Glyph((x + step * i, base - h, x + step * i + w, base), [next(n)]) for i in range(k)]
+            ws.append(Word((x, base - h, gl[-1].box[2], base), gl))
+        return Line((ws[0].box[0], base - 20, ws[-1].box[2], base), (0.0, float(base)), 20.0, ws)
+
+    def title(base):
+        return line(base, (100, 5, 15, 20, 18), (200, 6, 15, 20, 18), (330, 30, 3, 3, 14), (800, 2, 15, 20, 18))
+
+    def text(base):
+        return line(base, *((x, 5, 15, 20, 18) for x in range(160, 700, 105)))
+
+    rows = [title(100), text(140), text(180), title(220), text(260), text(300), text(340)]
+    out = [RegionLayout((100, 80, 833, 340), "content", 1.0, True, rows, 40.0)]
+    _contents_entries(out)
+    assert [len(r.lines) for r in out] == [1, 2, 1, 3]
+    assert [r.lines[-1].words[-1].flush_right for r in out] == [True, False, True, False]
+
+
+@pytest.mark.parametrize("formula", [None, "letters", "dots"])
+def test_a_strip_with_a_formula_in_it_is_no_gutter(formula):
+    from page_segmentation.layout import Region
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _split_at_gutters
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=30, pitch=40)
+    boxes, owner = [], []
+    for y in (100, 140):
+        for k in range(12):  # two words left and right of an empty strip
+            x = 100 + 18 * k + (10 if k % 6 > 2 else 0) + (200 if k > 5 else 0)
+            boxes.append((x, y, x + 15, y + 20))
+            owner.append(0)
+        if formula:
+            size = 20 if formula == "letters" else 3
+            boxes += [(x, y + 20 - size, x + size, y + 20) for x in (260, 300, 340)]
+            owner += [1] * 3
+    regions = [Region((100, 100, 530, 160), "text", 0.9), Region((250, 100, 370, 160), "formula", 0.9)]
+    out, _ = _split_at_gutters(regions, np.array(owner), np.array(boxes), pm)
+    assert sum(r.is_text for r in out) == (1 if formula else 2)
+
+
+def test_fractions_make_no_third_row_for_a_narrow_gutter():
+    from page_segmentation.layout import Region
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _split_at_gutters
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=40, pitch=50)
+
+    def parts(tops):
+        boxes = []
+        for y in tops:
+            for x0 in (100, 175, 270, 345):  # word spaces of 14 and 34 pixels
+                boxes += [(x0 + 20 * k, y, x0 + 20 * k + 16, y + 20) for k in range(3)]
+        out, _ = _split_at_gutters([Region((100, 100, 420, 240), "text", 0.9)],
+                                   np.zeros(len(boxes), int), np.array(boxes), pm)
+        return len(out)
+
+    assert parts((100, 150, 200)) == 2
+    assert parts((100, 134, 158)) == 1  # a line, and one with fractions
+
+
 def test_a_formula_number_stays_with_its_formula():
     from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word, _order_with_captions
 

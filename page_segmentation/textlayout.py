@@ -1361,6 +1361,7 @@ def _split_at_gutters(regions, owner, boxes, pm: PageMetrics):
     original kind.
     """
     hs = boxes[:, 3] - boxes[:, 1]
+    mid_x, mid_y = (boxes[:, 0] + boxes[:, 2]) / 2.0, (boxes[:, 1] + boxes[:, 3]) / 2.0
     out = list(regions)
     owner = owner.copy()
     for ri in range(len(regions)):
@@ -1382,10 +1383,14 @@ def _split_at_gutters(regions, owner, boxes, pm: PageMetrics):
         # than the block's ordinary word space: word spaces that happen to
         # line up overlap in a strip narrower than one space)
         space = _median_word_space(b, pm)
+        # (a formula in the middle of the lines is a block of its own: the
+        # strip it leaves in the text is not empty)
+        others = (owner >= 0) & (owner != ri) & (mid_y > b[:, 1].min()) & (mid_y < b[:, 3].max())
         cands = []
         right = b[order[0], 2]
         for k in order[1:]:
-            if b[k, 0] - right > space:
+            if b[k, 0] - right > space and not (
+                    others & (mid_x > right) & (mid_x < b[k, 0])).any():
                 cands.append(((right + b[k, 0]) / 2, b[k, 0] - right))
             right = max(right, b[k, 2])
         allc = np.nonzero(owner == ri)[0]
@@ -1408,7 +1413,9 @@ def _split_at_gutters(regions, owner, boxes, pm: PageMetrics):
                     if all(abs(cy - y) >= pm.char_h for y in rows_both):
                         rows_both.append(cy)
             need = 2 if width > pm.word_gap_hi else 3
-            if len(rows_both) < need:
+            # (the numerators of fractions are no row of their own: that many
+            # rows reach over that many line pitches, less a half)
+            if len(rows_both) < need or max(rows_both) - min(rows_both) < (need - 1.5) * pm.pitch:
                 continue
             if width <= pm.word_gap_hi and not all(_multiword_rows(boxes[p], pm) for p in ps):
                 continue  # a list's number column, not a text column
@@ -3066,7 +3073,7 @@ def _contents_entries(out: list[RegionLayout]) -> None:
     The detector finds the contents ("content") but often as columns: the
     chapter numbers, the titles, the page numbers. All their lines are put
     back into rows; a row that does not end at the column of page numbers
-    goes on in the next one. The dots leading to the page number only guide
+    goes on in the next one, unless that one starts further left. The dots leading to the page number only guide
     the eye across a wide page and are left out; without them the gaps
     between the words can be measured.
     """
@@ -3102,7 +3109,7 @@ def _contents_entries(out: list[RegionLayout]) -> None:
     pieces, rel = [], []  # per row: its line data and the glyph runs between leaders
     for row in rows:
         body = max(row, key=lambda ln: ln.box[2] - ln.box[0])
-        runs, whole = [], False  # whole: the last run follows dots, a page number
+        runs, whole, dotted = [], False, False  # whole: the last run follows dots, a page number
         for ln in sorted(row, key=lambda ln: ln.box[0]):
             gl = [g for wd in ln.words for g in wd.glyphs]
             lead = _leaders(gl, split)
@@ -3115,6 +3122,7 @@ def _contents_entries(out: list[RegionLayout]) -> None:
                     cur.append(g)
             runs.append(cur)
             whole = bool(cur) and bool(lead.any())
+            dotted |= bool(lead.any())
         runs = [r for r in runs if r]
         if not runs:
             continue
@@ -3129,13 +3137,13 @@ def _contents_entries(out: list[RegionLayout]) -> None:
         if letter.any():
             base = _fit_baseline(gb, letter)
             height = max(_x_height(gb, letter, base), 1.0)
-        pieces.append((base, height, runs, whole))
+        pieces.append((base, height, runs, whole, dotted))
     thr = word_gap_threshold(rel)
     if not pieces or not np.isfinite(thr):
         return
 
     made: list[Line] = []
-    for base, height, runs, whole in pieces:
+    for base, height, runs, whole, _dotted in pieces:
         words = []
         for r in runs:
             if whole and r is runs[-1]:
@@ -3151,12 +3159,18 @@ def _contents_entries(out: list[RegionLayout]) -> None:
         wl = [Word(_union([g.box for g in w]), w) for w in words]
         made.append(Line(_union([w.box for w in wl]), base, height, wl))
 
-    # the column of page numbers: where the rows with several words end most
-    ends = np.array([ln.box[2] for ln in made], dtype=np.float64)
+    # the column of page numbers: where the rows with dots end most (there
+    # may be more rows of descriptions than of titles), without dots all rows
+    led = [ln for ln, piece in zip(made, pieces) if piece[-1]] or made
+    ends = np.array([ln.box[2] for ln in led], dtype=np.float64)
     column = max(ends, key=lambda e: ((np.abs(ends - e) <= xh).sum(), e))
     pitch = float(np.median([r.line_pitch for r in parts]))
     entries: list[list[Line]] = [[]]
     for ln in made:
+        # a row set further left than the one before is a new title (the
+        # description of the last one has no page number at its end)
+        if entries[-1] and entries[-1][-1].box[0] - ln.box[0] > xh:
+            entries.append([])
         entries[-1].append(ln)
         if abs(ln.box[2] - column) <= xh:
             ln.words[-1].flush_right = len(ln.words) > 1
