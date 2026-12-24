@@ -2501,7 +2501,8 @@ def _spaced_gap_fence(lines_words_gaps) -> float:
     return float(q1 - 1.5 * (q3 - q1))
 
 
-def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: float) -> list[list[Glyph]]:
+def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: float,
+                        x_height: float = 0.0) -> list[list[Glyph]]:
     """Join the letters of letter-spaced words (Russian "разрядка").
 
     Otsu splits the line's own gaps into letter spaces and word spaces (a
@@ -2509,8 +2510,13 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
     Letter spaces are gaps below `fence` times the typical word space (see
     :func:`_spaced_gap_fence`). A run of two or more of them joins when
     at least half of its pieces are single glyphs (a letter such as "ы" is
-    two): words of ordinary text beside the wide spaces of a dash stay apart. A line of nothing but
-    single glyphs without wider spaces is one letter-spaced word."""
+    two). A line of nothing but single glyphs without wider spaces is one
+    letter-spaced word.
+
+    With an `x_height`, dashes and pieces too wide for a letter or two are
+    no part of a run (unless nearly all others are single letters): after a wide sentence space the spaces of ordinary text
+    look small ("I wasted a", "Илюша. — А"). The dots of an ellipsis, set as
+    loosely, stay with the word before them."""
     if len(gaps) < 2 or fence <= 0:
         return words
     g = np.asarray(gaps, dtype=np.float64)
@@ -2521,9 +2527,43 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
         small = (np.log(g) <= t) & (g < fence * space)
     if not small.any():
         small[:] = all(len(w) == 1 for w in words)
+    join = [False] * len(gaps)
+    if x_height > 0:
+        def size(glyphs):
+            b = _union([q.box for q in glyphs])
+            return b[2] - b[0], b[3] - b[1]
+
+        def wide(w):
+            return size([q for q in w if min(size([q])) >= x_height / 3] or w)[0] > 2.2 * x_height
+
+        def dash(w):
+            width, height = size(w)
+            return width >= x_height and width > 2 * height
+
+        dots = [len(w) == 1 and max(size(w)) < x_height / 2 for w in words]
+        i = 1
+        while i < len(words):
+            j = i
+            while j < len(words) and dots[j] and small[j - 1]:
+                j += 1
+            if 2 <= j - i <= 3:  # (more are a dotted line)
+                join[i - 1:j - 1] = [True] * (j - i)
+            i = max(j, i + 1)
+        off = np.array([dash(w) for w in words])
+        small &= ~(off[:-1] | off[1:])
+        off = np.array([wide(w) for w in words])
+        i = 0
+        while i < len(words):
+            j = i
+            while j < len(gaps) and small[j]:
+                j += 1
+            single = sum(len(w) == 1 for w in words[i:j + 1])
+            if j - i >= 3 and 4 * single >= 3 * (j - i + 1):
+                off[i:j + 1] = False  # nearly all single letters: a wide piece is two that touch
+            i = j + 1
+        small &= ~(off[:-1] | off[1:])
     # a spaced word has at least three pieces: its small gaps come in runs
     # of two or more; a single small gap is just a tight word space
-    join = [False] * len(gaps)
     i = 0
     while i < len(gaps):
         if small[i]:
@@ -3874,7 +3914,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
 
         def make_line(glyphs, gb, base, xh, gaps):
             words, word_gaps = split_words(glyphs, gaps, rel * xh)
-            words = _join_punctuation(_join_letter_spaced(words, word_gaps, spaced_fence), base, xh, boxes, labels)
+            words = _join_punctuation(_join_letter_spaced(words, word_gaps, spaced_fence, xh), base, xh, boxes, labels)
             wl = [Word(_union([g.box for g in ws]), ws) for ws in words]
             if len(words) == 1 and base[0] != 0.0:
                 # one word cannot define a baseline direction (letter shapes

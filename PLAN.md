@@ -447,6 +447,10 @@ Next, in this order:
     two parts of "ы" no longer shift a break; a word may break after its own hyphen without a second one
     (`Word.hyphen_breaks`). Loose rows in five books 4430 -> 4346, all else equal.
     Tried and left out: keeping a line-end hyphen when both halves are known words (10 right, 140 wrong).
+40n. (done 2026-12-24) The letter-spacing rule joined ordinary text after a wide sentence space ("I wasted a",
+    "Илюша. — А"): dashes and whole words are now no part of a letter-spaced word, an ellipsis stays with its word.
+    Five books: words merged 293 -> 170, loose rows 4346 -> 4083, EPUB 2970 -> 2958, all else equal or better.
+    Left: "p is a", "of a 3" (short pieces only); a few spaced words cut ("Восьмая"); an opening bracket apart.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

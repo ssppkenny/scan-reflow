@@ -1600,6 +1600,29 @@ def test_breaks_are_counted_when_the_readers_boxes_lag_behind():
     assert layout.regions[0].lines[0].words[0].breaks == (2, 5)  # ma-jes-tic
 
 
+def test_short_words_of_a_tight_line_are_no_letter_spaced_word():
+    from page_segmentation.textlayout import Glyph, _join_letter_spaced
+
+    def joined(*pieces):
+        """Pieces as (glyphs, gap before, glyph height); glyphs 12 px wide, x-height 20."""
+        words, x, gaps = [], 0, []
+        for k, (n, gap, h) in enumerate(pieces):
+            x += gap
+            w = 5 if h < 10 else 40 if h == 11 else 12
+            words.append([Glyph((x + (w + 2) * i, 100 - h, x + (w + 2) * i + w, 100), [0]) for i in range(n)])
+            x += (w + 2) * n - 2
+            if k:
+                gaps.append(gap)
+        return [len(w) for w in _join_letter_spaced(words, gaps, 0.8, 20.0)]
+    # "....  I wasted a  good": the wide spaces after a full stop make the others look small
+    assert joined((5, 0, 20), (1, 40, 20), (6, 15, 20), (1, 15, 20), (4, 40, 20)) == [5, 1, 6, 1, 4]
+    assert joined((5, 0, 20), (1, 40, 20), (1, 15, 11), (1, 15, 20), (4, 40, 20)) == [5, 1, 1, 1, 4]  # a dash
+    assert joined((5, 0, 20), (1, 40, 20), (1, 15, 20), (1, 15, 20), (4, 40, 20)) == [5, 3, 4]  # three letters
+    assert joined((5, 0, 20), *[(n, 15 if k else 40, 20) for k, n in enumerate((1, 1, 1, 1, 3))],
+                  (4, 40, 20)) == [5, 7, 4]  # two letters that touch
+    assert joined((5, 0, 20), *[(1, 15, 4)] * 2, (4, 40, 20), (4, 40, 20)) == [7, 4, 4]  # an ellipsis
+
+
 def test_letters_are_matched_to_glyphs_by_their_widths():
     from page_segmentation.syllables import _matched
     from page_segmentation.textlayout import Glyph, Word
