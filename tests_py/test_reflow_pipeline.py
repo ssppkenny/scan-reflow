@@ -1369,3 +1369,265 @@ def test_room_for_another_line_ends_a_paragraph():
     # a page number under the text; a heading the detector took for text
     number = _page_layout([("text", [(20, k, FULL) for k in range(3)]), ("text", [(160, 5, (2,))])])
     assert _paras(number) == [[(0, 0), (0, 1), (0, 2)], [(1, 0)]]
+
+
+def test_a_quotation_set_in_is_one_paragraph():
+    from page_segmentation.reflow import _flow
+
+    full, inset, last = (5, 5, 5, 5), (5, 5, 5, 3), (4,)
+    prose = [(20, 0, full), (20, 1, full), (20, 2, (4, 2))]
+
+    def paras(quote, gap):
+        """Paragraph sizes; the block starts at the page's indent."""
+        rows = [("text", [(50, 0, inset), (20, 1, full), (20, 2, (4, 2))]),
+                ("text", [(50, 2 + gap + k, w) for k, w in enumerate(quote)]),
+                ("text", [(x + 30 * (k == 0), 2 + 2 * gap + len(quote) - 1 + r, w if k else inset)
+                          for k, (x, r, w) in enumerate(prose)])]
+        return [len(p[2]) for p in _flow(_page_layout(rows, 460), False, 15.0)]
+
+    assert paras([inset, inset, last], 2) == [3, 3, 3]  # set apart: a quotation
+    assert paras([inset, inset, inset, inset, last], 1) == [3, 5, 3]  # many full lines: one too
+    assert paras([inset, last], 1) == [3, 1, 1, 3]  # dialogue, its first line full by chance
+
+
+def test_bibliography_and_index_sub_entries():
+    from page_segmentation.reflow import _flow
+
+    full, short = (5, 5, 5, 5), (4, 2)
+    books = _list_layout([(20, full), (50, short), (20, full), (50, short), (20, full), (50, short), (20, full), (20, short)])
+    assert [[li for _, li in p[2]] for p in _flow(books, False, 15.0)] == [[0, 1], [2, 3], [4, 5], [6], [7]]
+    index = _list_layout([(20, short), (50, short), (50, short), (20, full), (50, short), (20, short), (20, short)])
+    assert [[li for _, li in p[2]] for p in _flow(index, False, 15.0)] == [[0], [1], [2], [3, 4], [5], [6]]
+
+
+def test_a_bar_goes_with_the_letters_nearest_to_it():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _line_of_bar
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=30, pitch=40)
+    # two rows of letters; a deep bracket of the first reaches down to the bar
+    above = [(100 + 20 * k, 100, 115 + 20 * k, 120) for k in range(8)] + [(262, 100, 268, 130)]
+    below = [(100 + 20 * k, 140, 115 + 20 * k, 160) for k in range(8)]
+    boxes = np.array(above + below + [(100, 131, 155, 134), (100, 122, 155, 125), (300, 109, 330, 112)])
+    lines = [list(range(9)), list(range(9, 17))]
+    assert _line_of_bar(17, 0, lines, boxes, pm) == 1  # over the letters below
+    assert _line_of_bar(18, 1, lines, boxes, pm) == 0  # a rule under a word
+    assert _line_of_bar(19, 0, lines, boxes, pm) == 0  # a dash in its own row
+
+
+def test_words_over_and_under_a_rule_are_a_fraction_but_not_a_table():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _fraction_parts
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=30, pitch=40)
+
+    def row(y):
+        return [(110 + 20 * k, y, 125 + 20 * k, y + 20) for k in range(8)]
+
+    bar = [(100, 125, 280, 128)]
+    fraction = np.array(bar + row(100) + row(135))
+    assert _fraction_parts([0], fraction, np.ones(17, bool), pm).tolist() == list(range(1, 17))
+    table = np.array(bar + row(100) + row(135) + row(175))
+    assert len(_fraction_parts([0], table, np.ones(25, bool), pm)) == 0
+
+
+def test_a_mark_between_two_columns_goes_to_the_nearer_one():
+    from page_segmentation.layout import Region
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _grow_along_rows
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=4, word_gap_hi=60, pitch=40)
+    left = [(100 + 20 * k, 100, 115 + 20 * k, 120) for k in range(5)]
+    right = [(245 + 20 * k, 100, 260 + 20 * k, 120) for k in range(5)]
+    boxes = np.array(right + left + [(200, 115, 205, 124)])  # a comma after the left column
+    regions = [Region((245, 90, 345, 130), "text", 0.9), Region((100, 90, 196, 130), "text", 0.9)]
+    owner = np.array([0] * 5 + [1] * 5 + [-1])
+    assert _grow_along_rows(regions, owner, boxes, pm)[-1] == 1
+
+
+def test_a_loose_comma_ends_the_word_before_it():
+    from page_segmentation.textlayout import Glyph, _join_punctuation
+
+    def word(x, n=3):
+        return [Glyph((x + 12 * k, 80, x + 12 * k + 10, 100), [0]) for k in range(n)]
+
+    def dot(x):
+        return [Glyph((x, 96, x + 4, 100), [0])]
+
+    def sizes(*words):
+        return [len(w) for w in _join_punctuation(list(words), (0.0, 100.0), 20.0)]
+
+    assert sizes(word(0), dot(40), word(60)) == [4, 3]
+    assert sizes(word(0), dot(50), word(60)) == [3, 1, 3]  # nearer to the next word
+    assert sizes(word(0), dot(40), dot(50), dot(60), word(80)) == [3, 1, 1, 1, 3]  # an ellipsis
+
+
+def test_breaks_are_counted_when_the_readers_boxes_lag_behind():
+    from page_segmentation.syllables import available, set_breaks
+
+    if not available():
+        pytest.skip("tesseract or pyphen missing")
+    layout = _spelled([[8], [4]])
+    lag = [(ch, (100 + 12 * k - 8 * (k > 0), 100, 110 + 12 * k, 120)) for k, ch in enumerate("majestic")]
+    set_breaks(layout, lag)
+    assert layout.regions[0].lines[0].words[0].breaks == (2, 5)  # ma-jes-tic
+
+
+def test_a_range_of_pages_keeps_its_dash_at_a_line_end():
+    from page_segmentation.syllables import available, set_breaks
+
+    if not available():
+        pytest.skip("tesseract or pyphen missing")
+    layout = _hyphen_layout(HYPHEN)
+    word = layout.regions[0].lines[0].words[-1]
+    for text, own in (("153", True), ("abc", False)):
+        n = len(word.glyphs) - 1
+        chars = [(c, tuple(g.box)) for c, g in zip((text * n)[:n] + "-", word.glyphs)]
+        set_breaks(layout, chars)
+        assert word.own_hyphen is own
+
+
+def test_text_labelled_as_page_furniture_comes_back():
+    from page_segmentation.textlayout import _furniture_to_text
+
+    def region(kind, *rows):
+        """Rows as (x0, top, x1), 20 high, on a page 1000 high."""
+        from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word
+
+        lines = []
+        for x0, y, x1 in rows:
+            box = (x0, y, x1, y + 20)
+            lines.append(Line(box, (0.0, y + 20.0), 20.0, [Word(box, [Glyph(box, [0])])]))
+        b = [ln.box for ln in lines]
+        box = (min(q[0] for q in b), b[0][1], max(q[2] for q in b), b[-1][3])
+        return RegionLayout(box, kind, 1.0, True, lines, 40.0)
+
+    def kinds(*regions):
+        out = list(regions)
+        _furniture_to_text(out, 1000)
+        return [(r.kind, r.box[1]) for r in out]
+
+    number, head = region("number", (480, 950, 510)), region("header", (100, 40, 600))
+    foot = region("footer", (100, 900, 400))
+    assert kinds(foot, number) == [("text", 900), ("number", 950)]  # a footnote above the number
+    assert kinds(region("footer", (100, 948, 300)), number)[0][0] == "footer"  # beside it
+    assert kinds(head, foot)[1][0] == "text"  # the number is at the top: a figure's caption
+    assert kinds(foot)[0][0] == "footer"  # it may hold the number itself
+    # the last line of the text boxed together with the page number
+    assert kinds(region("number", (100, 900, 700), (480, 950, 510))) == [("number", 950), ("text", 900)]
+    assert kinds(region("number", (480, 40, 510), (100, 90, 700))) == [("number", 40), ("text", 90)]
+
+
+def test_a_block_set_in_under_a_title_starts_anew():
+    from page_segmentation.reflow import _flow
+
+    title, entry = (5, 5, 5, 5), (4, 2)
+    page = _page_layout([("text", [(20, 0, title)]), ("text", [(110, 1, entry), (110, 2, entry), (110, 3, entry)])], 460)
+    assert _flow(page, False, 15.0)[0][2] == [(0, 0)]
+
+
+def test_a_word_over_an_overlined_symbol_is_no_numerator():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _join_fractions_across_regions, _line_of_bar, _rejoin_fraction_parts
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=6, word_gap_hi=30, pitch=40)
+    word = [(100 + 18 * k, 100, 115 + 18 * k, 120) for k in range(7)]  # "compass"
+    symbol = [(140, 134, 155, 154), (158, 134, 173, 154)]  # "EF" under its bar, nearer to the word
+    boxes = np.array(word + symbol + [(136, 124, 175, 127), (40, 134, 55, 154)])
+    lines = [list(range(7)), [7, 8, 10]]
+    assert _line_of_bar(9, 0, lines, boxes, pm) == 1
+    # even when the bar has gone to the word's line, the symbol does not follow
+    got = _rejoin_fraction_parts([list(range(7)) + [9], [7, 8, 10]], boxes, pm)
+    assert sorted(got[1]) == [7, 8, 10]
+    # nor does the middle of the word go to the bar in another region
+    regions = [Region((100, 100, 230, 121), "text", 1.0), Region((40, 122, 230, 160), "text", 1.0)]
+    owner = np.array([0] * 7 + [1] * 4)
+    assert _join_fractions_across_regions(regions, owner, boxes, pm).tolist() == owner.tolist()
+
+
+def test_the_bar_of_an_inline_fraction_stays_in_its_line():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _inside_word, _line_of_bar
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=6, word_gap_hi=30, pitch=40)
+    text = [(100 + 18 * k, 122, 115 + 18 * k, 142) for k in range(5)]
+    # "dy" over "dx": the bar is nearer to the numerator, the "x" sticks out of it
+    boxes = np.array(text + [(222, 104, 236, 124), (238, 104, 250, 124), (220, 127, 260, 130),
+                             (224, 134, 240, 154), (243, 134, 263, 154)])
+    lines = [[0, 1, 2, 3, 4, 8, 9], [5, 6]]
+    assert _line_of_bar(7, 0, lines, boxes, pm) == 0
+    assert not _inside_word([8], 7, lines[0], boxes, pm)
+
+
+def test_letters_are_placed_by_the_widths_learned_on_the_page():
+    from types import SimpleNamespace as NS
+
+    from page_segmentation.syllables import _letter_widths, _placed
+
+    def word(text, size, touching=False):
+        """Letters 20 wide ("i": 8), 4 apart, at an x-height of `size` / 20."""
+        x, boxes = 0, []
+        for c in text:
+            w = (8 if c == "i" else 20) * size / 20
+            boxes.append((x, 0, x + w, size))
+            x += w + 4 * size / 20
+        read = [(c, (0, 0, 1, 1)) for c in text]  # the reader's boxes are useless
+        glyphs = [NS(box=(0, 0, boxes[-1][2], size))] if touching else [NS(box=b) for b in boxes]
+        return read, NS(glyphs=glyphs, box=(0, 0, boxes[-1][2], size)), boxes
+
+    learned = _letter_widths([(*word(t, 20)[:2], 20) for t in ("nin", "ini", "tnt", "tin")])
+    read, one_blob, truth = word("initin", 40, touching=True)  # another size, all letters touching
+    placed = _placed(read, one_blob, 40, learned)
+    assert [round(b[0]) for _, b in placed] == [round(b[0]) for b in truth]
+    assert _placed(read[:-1], one_blob, 40, learned) is None  # a letter was not read
+    assert _letter_widths([(read, one_blob, 40)]) is None  # nothing to learn from
+
+
+def test_touching_letters_are_cut_at_the_joint_not_in_a_hollow_letter():
+    from types import SimpleNamespace as NS
+
+    from page_segmentation import syllables, textlayout
+
+    ink = np.zeros((20, 44), dtype=np.int32)
+    ink[:, 0:16] = 1  # a letter
+    ink[16:19, 16:20] = 1  # the joint, 3 thick
+    ink[:, 20:24] = 1  # the stems of a hollow letter with a thinner floor
+    ink[17:19, 24:40] = 1
+    ink[:, 40:44] = 1
+    cut = []
+    word = NS(glyphs=[NS(box=(0, 0, 44, 20), components=(0,))])
+    before, textlayout.cut_glyph = textlayout.cut_glyph, lambda w, k, x, labels: cut.append(x)
+    try:
+        assert syllables._part_letters(word, (0, 0, 17, 20), (19, 0, 44, 20), ink, 20)
+    finally:
+        textlayout.cut_glyph = before
+    assert 16 <= cut[0] <= 20
+
+
+def test_marks_set_in_a_pattern_belong_to_a_picture_but_specks_do_not():
+    from page_segmentation.textlayout import _like_marks
+
+    dots = [(100 + 50 * i, 100 + 50 * j, 110 + 50 * i, 110 + 50 * j) for j in range(3) for i in range(3 - j)]
+    specks = [(300, 100, 304, 103), (420, 133, 432, 145), (350, 190, 351, 200)]
+    boxes = np.array(dots + specks)
+    assert _like_marks(boxes, boxes).tolist() == [True] * 6 + [False] * 3
+
+
+def test_rows_go_on_past_a_box_on_a_page_without_text():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _grow_along_rows
+
+    pm = PageMetrics(char_lo=14, char_hi=30, char_h=20, letter_gap=6, word_gap_hi=30, pitch=40)
+    boxes = np.array([(100 + 20 * k, 300, 115 + 20 * k, 320) for k in range(8)])
+    regions = [Region((60, 20, 180, 40), "header", 1.0), Region((100, 290, 180, 330), "formula", 1.0)]
+    owner = np.array([1] * 4 + [-1] * 4)
+    # the running head ends at 180: it does not show how wide the column is
+    assert _grow_along_rows(regions, owner, boxes, pm).tolist() == [1] * 8
+
+
+def test_a_word_of_three_pieces_keeps_its_hyphens():
+    from page_segmentation.syllables import is_own_hyphen
+
+    words = {"one": 5, "to": 5, "mathematical": 3, "physico": 1}
+    assert is_own_hyphen("one", "to-one", words) and is_own_hyphen("one-to", "one", words)
+    assert not is_own_hyphen("physico-mathe", "matical", words)

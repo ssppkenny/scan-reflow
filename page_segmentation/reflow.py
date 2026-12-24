@@ -97,12 +97,53 @@ def _page_indent(layout: PageLayout) -> float:
     return float(np.median(ind)) if ind else 0.0
 
 
+def _at_page_indent(layout: PageLayout, ri: int, left: float, tol: float) -> bool:
+    """Is `left` the place where the page's paragraphs start?"""
+    others = _others_left(layout, ri)
+    return others is not None and abs((left - others) - _page_indent(layout)) <= tol
+
+
 def _flush_is_indent(layout: PageLayout, ri: int, left: float, tol: float) -> bool:
     """Do lines starting flush at `left` start at the page's paragraph
     indent (dialogue lines, each its own paragraph) rather than at the edge
-    of a narrow column of their own?"""
-    others = _others_left(layout, ri)
-    return others is not None and abs((left - others) - _page_indent(layout)) <= tol
+    of a narrow column of their own (a quotation set in as far as that)?
+
+    A line of dialogue follows one that ended early: after a full line the
+    text would have gone on at the column's edge. A line of dialogue can be
+    full by chance, so one full line tells a quotation only when the block
+    is also set apart from the text around it."""
+    if not _at_page_indent(layout, ri, left, tol):
+        return False
+    lines = layout.regions[ri].lines
+    right = _column_right(layout, ri, None)
+    full = [prev.box[2] + tol + ln.words[0].box[2] - ln.words[0].box[0] > right
+            for prev, ln in zip(lines, lines[1:]) if abs(ln.box[0] - left) <= tol]
+    if 2 * sum(full) <= len(full):
+        return True
+    return not (all(full) and len(full) > 2 or _set_apart(layout, ri))
+
+
+def _apart(ln: Line, prev: Line, pitch: float) -> bool:
+    """Is there room for another line between `prev` and `ln` (the space
+    around a heading, or above the page number)? Nearer two line pitches
+    than one; a tall fraction in one of the lines also moves them apart,
+    there only the white space counts."""
+    if max(ln.box[3] - ln.box[1], prev.box[3] - prev.box[1]) > pitch:
+        return 0 < pitch < ln.box[1] - prev.box[3]
+    return (ln.box[1] + ln.box[3]) - (prev.box[1] + prev.box[3]) > 3 * pitch
+
+
+def _set_apart(layout: PageLayout, ri: int) -> bool:
+    """Does region `ri` stand apart from the text above and below it?"""
+    a, own = layout.regions[ri].box, layout.regions[ri].lines
+    others = [ln for k, r in enumerate(layout.regions)
+              if k != ri and _region_class(r) == "body" and min(a[2], r.box[2]) > max(a[0], r.box[0])
+              for ln in r.lines]
+    above = [ln for ln in others if ln.box[1] < own[0].box[1]]
+    below = [ln for ln in others if ln.box[3] > own[-1].box[3]]
+    pitch = _page_pitch(layout)
+    return bool(above or below) and all(_apart(own[0], ln, pitch) for ln in above) and all(
+        _apart(ln, own[-1], pitch) for ln in below)
 
 
 def _column_left(layout: PageLayout, ri: int) -> float:
@@ -413,7 +454,7 @@ def _is_verse(layout: PageLayout, ri: int, space: float) -> bool:
     if max(l.box[0] for l in r.lines) - left <= space:
         # ... unless that position is the page's paragraph indent: lines
         # of dialogue, each its own paragraph
-        return not _flush_is_indent(layout, ri, left, space)
+        return not _at_page_indent(layout, ri, left, space)
     flush = sum(1 for l in r.lines[:-1] if right - l.box[2] <= space)
     return 2 * flush <= len(r.lines) - 1
 
@@ -447,10 +488,12 @@ def _hanging_entries(layout: PageLayout, page_space: float, free_right, free_lef
     next paragraph starts indented. In an index most lines end early, and
     the line after them starts at the column's edge: there every such line
     is an entry, and an indented line continues the one above.
+    A bibliography has mostly full lines: there the line after a full one is
+    indented, while in prose it starts at the edge.
     `free_right` and `free_left` give the room beside pictures: a line that
     ends at a picture is full.
     """
-    pairs = short = flush = 0
+    pairs = short = flush = inset = 0
     for ri, r in enumerate(layout.regions):
         if _region_class(r) != "body" or r.kind in TITLE_KINDS:
             continue
@@ -459,10 +502,14 @@ def _hanging_entries(layout: PageLayout, page_space: float, free_right, free_lef
         for prev, ln in zip(r.lines, r.lines[1:]):
             first = ln.words[0].box
             pairs += 1
+            at_edge = ln.box[0] - free_left(ln, left) <= space
             if prev.box[2] + space + first[2] - first[0] <= free_right(prev, right):
                 short += 1
-                flush += ln.box[0] - free_left(ln, left) <= space
-    return 2 * short > pairs and 2 * flush > short
+                flush += at_edge
+            else:
+                inset += not at_edge
+    # (one line of each kind proves nothing: a centred imprint of three lines)
+    return 2 * flush > short and (2 * short > pairs or min(short, inset) > 1 and 2 * inset > pairs - short)
 
 
 TITLE_KINDS = frozenset({"paragraph_title", "doc_title"})
@@ -596,15 +643,6 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
                     edges.append(float(np.median(st[st <= np.median(st)])))
         return max([left] + edges)
 
-    def apart(ln, prev):
-        """Is there room for another line between `prev` and `ln` (the space
-        around a heading, or above the page number)? Nearer two line
-        pitches than one; a tall fraction in one of the lines also moves
-        them apart, there only the white space counts."""
-        if max(ln.box[3] - ln.box[1], prev.box[3] - prev.box[1]) > reach:
-            return 0 < reach < ln.box[1] - prev.box[3]
-        return (ln.box[1] + ln.box[3]) - (prev.box[1] + prev.box[3]) > 3 * reach
-
     def continues(ln, prev, first, ri, li, column, space):
         """Does `ln` surely go on with the paragraph of `prev`, whose first
         line is `first`, wherever it starts?"""
@@ -625,6 +663,27 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
         return (head is prev and len(prev.words) > 1 and ln.box[0] - prev.box[0] > space
                 and abs(ln.box[0] - prev.words[1].box[0]) <= space / 2
                 and prev.box[2] + space + ln.words[0].box[2] - ln.words[0].box[0] > column)
+
+    def quoted(ri, edge, right, space):
+        """Lines of region `ri` that go on with a quotation set in from the
+        column's `edge` inside the region: a run of lines starting at one
+        place, all full but the last (see :func:`_flush_is_indent`)."""
+        lines, out, i = layout.regions[ri].lines, set(), 0
+        while i < len(lines):
+            j = i
+            while (j + 1 < len(lines) and lines[i].box[0] - free_left(lines[i], edge) > space
+                   and abs(lines[j + 1].box[0] - lines[i].box[0]) <= space
+                   and lines[j].box[2] + space + lines[j + 1].words[0].box[2] - lines[j + 1].words[0].box[0]
+                   > free_right(lines[j], right)):
+                j += 1
+            alone = j > i and all(
+                _apart(b, a, reach) if inside else _set_apart(layout, ri)  # at the region's own edge
+                for a, b, inside in ((lines[i - 1], lines[i], i > 0),
+                                     (lines[j], lines[(j + 1) % len(lines)], j + 1 < len(lines))))
+            if j - i > 2 or alone:
+                out.update(range(i + 1, j + 1))
+            i = j + 1
+        return out
 
     hanging = _hanging_entries(layout, page_space, free_right, free_left)
     for ri, region in enumerate(layout.regions):
@@ -655,6 +714,7 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
         # starts (dialogue), measured from the page's column edge
         if _flush_is_indent(layout, ri, region_left, space):
             region_left = _others_left(layout, ri)
+        quotes = quoted(ri, region_left, _column_right(layout, ri, None), space)
         for li, ln in enumerate(region.lines):
             if li > 0:
                 prev, right = region.lines[li - 1], _column_right(layout, ri, None)
@@ -676,13 +736,29 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
             if prev is not None:
                 right = free_right(prev, right)
             if hanging and region.kind not in TITLE_KINDS:
-                if prev is None or ln.box[0] - free_left(ln, _column_edge(layout, ri, space)) <= space:
+                # (an indented line goes on with the entry only when its first word
+                # had no room on the line above: otherwise it is a sub-entry)
+                width = max(l.box[2] for l in region.lines)  # not that of a title over both columns
+                if (prev is None or ln.box[0] - free_left(ln, _column_edge(layout, ri, space)) <= space
+                        or prev.box[2] + space + ln.words[0].box[2] - ln.words[0].box[0] <= min(right, width)
+                        and not ends_with_hyphen(prev) and ln.box[1] + ln.box[3] > 2 * prev.box[3]):
                     flow.append(("para", cls, [(ri, li)]))
                 else:
                     flow[-1][2].append((ri, li))
                 continue
-            if prev is not None and li == 0 and apart(ln, prev):
+            if prev is not None and li == 0 and _apart(ln, prev, reach):
                 flow.append(("para", cls, [(ri, li)]))
+                continue
+            # a block under another one starts further right, with no picture
+            # beside it: the entries under a chapter's title
+            if (prev is not None and li == 0 and 2 * sum(abs(l.box[0] - ln.box[0]) <= space for l in region.lines[1:]) > len(region.lines) - 1
+                    and ln.box[1] >= prev.box[3] and not ends_with_hyphen(prev)
+                    and region_left - prev_region_left > space and min(prev.box[2], ln.box[2]) > max(prev.box[0], ln.box[0])
+                    and not any(beside(l, b) for l in (ln, prev) for b in blocks)):
+                flow.append(("para", cls, [(ri, li)]))
+                continue
+            if li in quotes:
+                flow[-1][2].append((ri, li))
                 continue
             if prev is not None and continues(ln, prev, flow[-1][2][0], ri, li, column, space):
                 flow[-1][2].append((ri, li))

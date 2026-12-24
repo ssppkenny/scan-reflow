@@ -123,4 +123,5 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
 - Syllable breaking (2026-12-23): `page_segmentation/syllables.py`, needs `tesseract` with
   rus+eng (Homebrew, on PATH; not a pixi dep) and `pyphen` (pixi). Without them the reflow
   works as before. The word list for real hyphens ("что-то") is made by
-  `pixi run get-words` (models/words/ru.txt, not in git). `BookSession(..., syllables=True)` turns it on (app, check-phone).
+  `pixi run get-words` (models/words/ru.txt and en.txt, not in git). Letters are placed by the
+  widths learned from the page's own clean words, not by Tesseract's boxes (they lag up to a letter). `BookSession(..., syllables=True)` turns it on (app, check-phone).

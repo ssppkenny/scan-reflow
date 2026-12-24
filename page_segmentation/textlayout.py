@@ -665,6 +665,9 @@ def _join_fractions_across_regions(regions, owner, boxes, pm: PageMetrics) -> np
         below = inside & (boxes[:, 1] - y1 >= 0) & (boxes[:, 1] - y1 <= pm.char_h)
         if not (above.any() and below.any()):
             continue
+        close = np.nonzero((boxes[:, 3] >= y0 - 2 * pm.char_h) & (boxes[:, 1] <= y1 + 2 * pm.char_h))[0].tolist()
+        if any(_inside_word(np.nonzero(side)[0].tolist(), f, close, boxes, pm) for side in (above, below)):
+            continue  # a word of the line above over an overlined symbol
         other = (above | below) & (owner != owner[f]) & ((owner < 0) | text[np.maximum(owner, 0)])
         owner[other] = owner[f]
     return owner
@@ -690,6 +693,7 @@ def _grow_along_rows(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
     past its box onto a picture's box (a dashed curve's dashes).
     Repeated until nothing changes.
     """
+    from page_segmentation.layout import FURNITURE_KINDS
     from page_segmentation.reflow import GRAPHIC_KINDS
 
     owner = owner.copy()
@@ -702,48 +706,55 @@ def _grow_along_rows(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
     scale = pm.word_gap_hi / pm.char_h
     # lines continue within the text column: ink in the page margin (scan
     # specks along the page edge) is never the rest of a line
+    # (a running head alone does not show the column)
     tx = [r.box for r in regions if r.is_text]
+    if all(r.kind in FURNITURE_KINDS for r in regions if r.is_text):
+        tx = []
+        text = [i for i in text if not regions[i].is_text]  # nor has it a line to complete
     ex0, ex1 = (min(b[0] for b in tx), max(b[2] for b in tx)) if tx else (0, int(boxes[:, 2].max()))
     cxs = (boxes[:, 0] + boxes[:, 2]) / 2.0
     free = set(np.nonzero((owner < 0) & (cxs >= ex0) & (cxs <= ex1))[0].tolist())
+
+    def beyond(c, ri):
+        """Is piece `c` outside the box of region `ri`, in another text
+        column or on a picture (its strokes)?"""
+        b, box = boxes[c], regions[ri].box
+        ccx = (b[0] + b[2]) / 2.0
+        if box[0] <= ccx <= box[2]:
+            return False
+        rcx = (box[0] + box[2]) / 2.0
+        return any(k != ri and regions[k].is_text
+                   and regions[k].box[0] <= ccx <= regions[k].box[2]
+                   and not regions[k].box[0] <= rcx <= regions[k].box[2]
+                   and max(regions[k].box[1] - b[3], b[1] - regions[k].box[3]) <= pm.pitch
+                   for k in text) or any(
+            r.kind in GRAPHIC_KINDS and min(b[2], r.box[2]) > max(b[0], r.box[0])
+            and min(b[3], r.box[3]) > max(b[1], r.box[1]) for r in regions)
+
     changed = True
     while changed and free:
         changed = False
+        lines = []  # (region, its ink, the widest gap its lines have)
         for ri in text:
             members = np.nonzero(owner == ri)[0]
-            if len(members) == 0:
-                continue
-            mh = hs[members].astype(np.float64)
-            letter = float(np.median(mh[mh >= np.median(mh)]))  # dots between letters must not shrink it
-            fence = letter * scale
-            mb = boxes[members]
-            rx0, rx1 = regions[ri].box[0], regions[ri].box[2]
-            rcx = (rx0 + rx1) / 2.0
-            for c in list(free):
-                b = boxes[c]
-                ccx = (b[0] + b[2]) / 2.0
-                if not rx0 <= ccx <= rx1 and any(
-                        k != ri and regions[k].is_text
-                        and regions[k].box[0] <= ccx <= regions[k].box[2]
-                        and not regions[k].box[0] <= rcx <= regions[k].box[2]
-                        and max(regions[k].box[1] - b[3], b[1] - regions[k].box[3]) <= pm.pitch
-                        for k in text):
-                    continue  # beyond the box, in another text column
-                if not rx0 <= ccx <= rx1 and any(
-                        regions[k].kind in GRAPHIC_KINDS
-                        and min(b[2], regions[k].box[2]) > max(b[0], regions[k].box[0])
-                        and min(b[3], regions[k].box[3]) > max(b[1], regions[k].box[1])
-                        for k in range(len(regions))):
-                    continue  # beyond the box, on a picture (its strokes)
+            if len(members):
+                mh = hs[members].astype(np.float64)
+                # (dots between letters must not shrink the letter size)
+                lines.append((ri, boxes[members], float(np.median(mh[mh >= np.median(mh)])) * scale))
+        for c in list(free):
+            b = boxes[c]
+            near = []
+            for ri, mb, fence in lines:
                 ov = np.minimum(mb[:, 3], b[3]) - np.maximum(mb[:, 1], b[1])
                 row = ov >= 0.5 * np.minimum(mb[:, 3] - mb[:, 1], b[3] - b[1])
-                if not row.any():
-                    continue
-                gaps = np.maximum(mb[row, 0] - b[2], b[0] - mb[row, 2])
-                if gaps.min() <= fence:
-                    owner[c] = ri
-                    free.discard(c)
-                    changed = True
+                if row.any():
+                    gap = np.maximum(mb[row, 0] - b[2], b[0] - mb[row, 2]).min()
+                    if gap <= fence and not beyond(c, ri):
+                        near.append((gap, ri))
+            if near:  # the nearest line: the comma between two columns ends the left one
+                owner[c] = min(near)[1]
+                free.discard(c)
+                changed = True
     return owner
 
 
@@ -885,6 +896,28 @@ def _bind_fractions(members: dict, bb: dict, boxes: np.ndarray, rm: PageMetrics)
                     bb[b] = _union([bb[b], bb[o]])
 
 
+def _inside_word(part: list[int], f: int, line: list[int], boxes: np.ndarray, rm: PageMetrics) -> bool:
+    """Are the letters `part` of a line, over or under the bar `f`, the middle
+    or an end of a longer word? Such a word is prose of the neighbour line;
+    a numerator, or the symbol under its bar, stands apart. (A bracket that
+    reaches past the bar encloses the fraction.) A letter mostly over or under
+    the bar belongs to the part, though its end sticks out."""
+    x0, y0, x1, y1 = _union(boxes[part])
+    part = list(part) + [c for c in line if c != f and c not in part
+                         and boxes[f][0] <= (boxes[c][0] + boxes[c][2]) / 2 <= boxes[f][2]
+                         and (boxes[c][0] < boxes[f][0] or boxes[c][2] > boxes[f][2])
+                         and min(boxes[c][3], y1) > max(boxes[c][1], y0)]
+    x0, y0, x1, y1 = _union(boxes[part])
+    for c in line:
+        b = boxes[c]
+        if (c == f or c in part or b[3] - b[1] < rm.char_lo or min(b[3], y1) <= max(b[1], y0)
+                or (b[1] < boxes[f][3] and b[3] > boxes[f][1])):
+            continue
+        if max(b[0] - x1, x0 - b[2]) <= rm.letter_gap:
+            return True
+    return False
+
+
 def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMetrics) -> list[list[int]]:
     """Merge a line lying entirely within the width of a fraction bar of
     another line, directly above or below the bar (within one letter
@@ -932,6 +965,9 @@ def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMe
                 has_below = any(0 <= boxes[c][1] - y1 <= rm.char_h for c in inside)
                 if has_above == has_below:
                     continue
+                if _inside_word([c for c in inside if boxes[c][3] - boxes[c][1] >= rm.char_lo] or inside,
+                                f, comps, boxes, rm):
+                    continue
                 for j, other in enumerate(lines):
                     if j == i:
                         continue
@@ -963,6 +999,49 @@ def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMe
             if changed:
                 break
     return lines
+
+
+def _line_of_bar(c: int, t: int, lines: list[list[int]], boxes: np.ndarray, rm: PageMetrics) -> int:
+    """The line that the mark `c`, nearest to line `t`, belongs to.
+
+    A bar over a symbol (or a rule under a word) can lie inside the box of
+    the neighbour line, whose descenders and brackets reach down to it. A
+    dash has a free place in its own row; a bar with letters of line `t`
+    right above or below it is not in that row. It belongs to the line where
+    it covers a whole symbol or word, not the middle of one; else to the line
+    whose letters are nearest to it. A numerator that is still a line of its
+    own does not take the bar away from the text line.
+    """
+    x0, y0, x1, y1 = (int(v) for v in boxes[c])
+    if not (x1 - x0 >= rm.char_h and y1 - y0 < rm.char_lo):
+        return t  # not a bar
+
+    def facing(i):
+        """The letters of a line over or under the bar."""
+        return [k for k in lines[i] if boxes[k][3] - boxes[k][1] >= rm.char_lo
+                and min(boxes[k][2], x1) > max(boxes[k][0], x0)]
+
+    def covers(i):
+        """Does the bar cover a whole word of the line, within a letter's height?"""
+        return gap(i) <= rm.char_h and not _inside_word(facing(i), c, lines[i], boxes, rm)
+
+    def gap(i):
+        """White space between the bar and the letters over or under it."""
+        part = facing(i)
+        if not part:
+            return np.inf
+        lb = boxes[part]
+        return float(np.maximum(np.maximum(lb[:, 1] - y1, y0 - lb[:, 3]), 0).min())
+
+    def alone(i):
+        """Is the line nothing but the letters over or under the bar?"""
+        return len(facing(i)) == sum(boxes[k][3] - boxes[k][1] >= rm.char_lo for k in lines[i])
+
+    if not np.isfinite(gap(t)):
+        return t
+    # the numerator of a fraction in line `t`, still a line of its own
+    rows = [i for i in range(len(lines)) if i == t or not (covers(t) and alone(i))]
+    return min(rows, key=lambda i: (not covers(i), gap(i), i != t))
 
 
 def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarray,
@@ -1126,7 +1205,9 @@ def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarra
                 continue  # a speck between lines: smaller than a letter both ways
             extra.append(list(members[b]))  # a rule or other mark of its own
             continue
-        lines[t] = lines[t] + members[b]
+        for c in members[b]:
+            k = _line_of_bar(c, t, lines, boxes, rm)
+            lines[k] = lines[k] + [c]
 
     # 5b. a fraction bar thinner than a letter is a mark: it has reached its
     # line only now, and its numerator may still be a line of its own
@@ -1788,6 +1869,7 @@ def _absorb_inline_blocks(regions, owner, ink_labels, boxes, pm: PageMetrics):
     rows: dict[int, list[int]] = {}
     for b, c in pairs.tolist():
         rows.setdefault(b, []).append(c)
+    before = owner
     owner = owner.copy()
     for comps in rows.values():
         comps = np.asarray(comps)
@@ -1828,6 +1910,11 @@ def _absorb_inline_blocks(regions, owner, ink_labels, boxes, pm: PageMetrics):
             if any(_same_row(ob, tb) for tb in tcomps):
                 owner[mine] = t
                 break
+    # the bars over the symbols of an inline formula go where its letters went
+    for o, r in enumerate(regions):
+        left, gone = np.nonzero(owner == o)[0], np.nonzero((before == o) & (owner != o) & (hs >= pm.char_lo))[0]
+        if not r.is_text and len(left) and len(gone) and (hs[left] < pm.char_lo).all():
+            owner[left] = int(np.bincount(owner[gone]).argmax())
     keep = [i for i, r in enumerate(regions) if r.is_text or (owner == i).any()]
     if len(keep) == len(regions):
         return regions, owner
@@ -1864,6 +1951,22 @@ def _follow_dashes(own: np.ndarray, box, pm: PageMetrics):
     return _union(np.vstack([np.asarray([box]), d[reached]])) if reached.any() else box
 
 
+def _like_marks(ob: np.ndarray, others: np.ndarray) -> np.ndarray:
+    """Which boxes `ob` belong to a pattern of marks (the dots of a diagram):
+    at least two marks of `others` of nearly the same size stand in their row
+    or column? Specks have neither size nor place in common."""
+    size, other = ob[:, 2:] - ob[:, :2], others[:, 2:] - others[:, :2]
+    centre, middle = (ob[:, 2:] + ob[:, :2]) / 2.0, (others[:, 2:] + others[:, :2]) / 2.0
+    out = np.zeros(len(ob), dtype=bool)
+    for i, (s, c) in enumerate(zip(size, centre)):
+        if s.min() <= 1:
+            continue  # a scan sliver
+        alike = (4 * np.abs(other - s) <= s).all(axis=1)
+        aligned = (2 * np.abs(middle - c) <= s).sum(axis=1) == 1  # not the mark itself
+        out[i] = (alike & aligned).sum() >= 2
+    return out
+
+
 def _shrink_pictures(regions, owner, boxes, pm: PageMetrics, size):
     """A picture's box is its own ink.
 
@@ -1894,7 +1997,9 @@ def _shrink_pictures(regions, owner, boxes, pm: PageMetrics, size):
         big = ob[inner & ((ob[:, 2] - ob[:, 0]) >= pm.char_lo) & ((ob[:, 3] - ob[:, 1]) >= pm.char_lo)]
         if not len(big):
             continue
-        box = _union(big)
+        # but marks set in a pattern are drawing, however small
+        small = ob[inner & (np.maximum(ob[:, 2] - ob[:, 0], ob[:, 3] - ob[:, 1]) < pm.char_lo)]
+        box = _union(np.vstack([big, small[_like_marks(small, small)]]))
         # rules (a table's grid and frame, an axis) are thin but long: one
         # within a line pitch of the drawing belongs to it, a scan border
         # sliver far from it does not
@@ -1927,6 +2032,13 @@ def _shrink_pictures(regions, owner, boxes, pm: PageMetrics, size):
             near = left[gap_to(left, box) <= pm.word_gap_hi]
             if len(near):
                 box = _union(np.vstack([np.asarray([box]), near]))
+        # letters the detector gave to the picture, a line below or above the
+        # drawing (the numbers under its parts), nearer than two lines
+        mh = ob[:, 3] - ob[:, 1]
+        named = ob[inner & (mh >= pm.char_lo) & (mh <= pm.char_hi)]
+        named = named[2 * gap_to(named, box) <= 3 * pm.pitch] if len(named) else named
+        if len(named):
+            box = _union(np.vstack([np.asarray([box]), named]))
         # a dashed curve running out of the box: leftover pieces at least
         # letter-long and thicker than a pixel (scan slivers are one pixel
         # wide), each within a word gap of the previous, starting at the
@@ -2035,9 +2147,44 @@ def _recover_missed_pictures(regions, owner, boxes, pm: PageMetrics, extent, siz
             near[k] = False
             if not near.any():
                 inside[k] = True
-        regions.append(Region(_union(boxes[inside]), "image", 0.0))
+        kind = "image"
+        parts = _fraction_parts(np.nonzero(seed & inside)[0], boxes, free, pm)
+        if len(parts):
+            inside[parts] = True
+            kind = "formula"
+        regions.append(Region(_union(boxes[inside]), kind, 0.0))
         owner[inside] = len(regions) - 1
     return regions, owner
+
+
+def _fraction_parts(bars, boxes, free, pm: PageMetrics) -> np.ndarray:
+    """Numerators and denominators of the display fractions with these
+    `bars`; empty when the strokes are no fraction bars.
+
+    Every bar has one row of letters right above and one right below it (within
+    a letter height), no wider than the bar, and no more text follows within a
+    line pitch: under the rule of a table there are more rows.
+    """
+    h = boxes[:, 3] - boxes[:, 1]
+    letter = (h >= pm.char_lo) & (h <= pm.char_hi)
+    parts: list[int] = []
+    for f in bars:
+        x0, y0, x1, y1 = boxes[f]
+        if h[f] >= pm.char_lo:
+            return np.zeros(0, dtype=np.int64)
+        over = np.minimum(boxes[:, 2], x1) - np.maximum(boxes[:, 0], x0) > 0
+        for gap, far in ((y0 - boxes[:, 3], y0 - boxes[:, 1]), (boxes[:, 1] - y1, boxes[:, 3] - y1)):
+            row = over & letter & (gap >= 0) & (gap <= pm.char_h)
+            if not row.any() or not free[row].all():
+                return np.zeros(0, dtype=np.int64)
+            b = _union(boxes[row])
+            tol = pm.letter_gap
+            more = over & letter & (gap > pm.char_h) & (gap - far[row].max() <= pm.pitch)
+            if b[0] < x0 - tol or b[2] > x1 + tol or more.any():
+                return np.zeros(0, dtype=np.int64)
+            # with the dots and commas of the row
+            parts.extend(np.nonzero(free & over & (gap >= 0) & (far <= far[row].max()))[0].tolist())
+    return np.array(sorted(set(parts)), dtype=np.int64)
 
 
 def _weighted_median(values, weights) -> float:
@@ -2316,6 +2463,32 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
     return out
 
 
+def _join_punctuation(words: list[list[Glyph]], base, x_height: float) -> list[list[Glyph]]:
+    """A full stop or comma set loosely ends the word before it.
+
+    Such a mark stands alone in its "word", reaches no higher than half the
+    x-height, and is nearer to the word before it than to the next one (at a
+    line's end: no farther than the line's words are apart). The dots of an
+    ellipsis or a dotted line stand beside others and stay as they are."""
+    def mark(w):
+        x0, y0, x1, _y1 = w[0].box
+        line = base[0] * (x0 + x1) / 2 + base[1]
+        return len(w) == 1 and x1 - x0 < x_height / 2 and y0 > line - x_height / 2
+
+    ends = [(min(g.box[0] for g in w), max(g.box[2] for g in w)) for w in words]
+    gaps = [b[0] - a[1] for a, b in zip(ends, ends[1:])]
+    marks = [mark(w) for w in words]
+    out = words[:1]
+    for i in range(1, len(words)):
+        last = i + 1 == len(words)
+        if marks[i] and not marks[i - 1] and not (not last and marks[i + 1]) and (
+                gaps[i - 1] <= float(np.median(gaps)) if last else gaps[i - 1] < gaps[i]):
+            out[-1] = out[-1] + words[i]
+        else:
+            out.append(words[i])
+    return out
+
+
 CAPTION_KINDS = frozenset({"figure_title", "table_title", "chart_title"})
 
 
@@ -2336,18 +2509,41 @@ def _small_font(r, body) -> bool:
     return float(np.median([l.x_height for l in r.lines])) < fence
 
 
-def _furniture_to_text(out: list) -> None:
-    """A "page number", header or footer of three lines or more is text.
+def _furniture_to_text(out: list, height: int) -> None:
+    """Text the detector took for page furniture goes back to the text.
 
-    Page furniture is one line, two at most (a running head over a rule).
-    The detector sometimes labels a whole page of short lines (a table of
-    contents) as a page number.
+    - Page furniture is one line, two at most (a running head over a rule):
+      three lines or more are text (a table of contents labelled as a page
+      number).
+    - A page number is one row, the outermost of its box: the row before it
+      is the page's last line or a footnote.
+    - A running foot stands beside the page number or below it. Above it, or
+      on a page with its number at the top, a "footer" is a footnote or the
+      caption of a figure.
     """
     from page_segmentation.layout import FURNITURE_KINDS
 
+    def text(r, lines):
+        return RegionLayout(_union([ln.box for ln in lines]), "text", r.score, True, lines, r.line_pitch)
+
+    more = []
     for k, r in enumerate(out):
-        if r.is_text and r.kind in FURNITURE_KINDS and len(r.lines) >= 3:
+        if not (r.is_text and r.kind in FURNITURE_KINDS):
+            continue
+        if len(r.lines) >= 3:
             out[k] = RegionLayout(r.box, "text", r.score, True, r.lines, r.line_pitch)
+        elif r.kind == "number" and len(r.lines) == 2 and not _same_row(r.lines[0].box, r.lines[1].box):
+            rows = sorted(r.lines, key=lambda ln: ln.box[1])
+            number = rows.pop(0 if r.box[1] + r.box[3] < height else -1)
+            out[k] = RegionLayout(number.box, "number", r.score, True, [number], r.line_pitch)
+            more.append(text(r, rows))
+    heads = [r.box for r in out if r.is_text and r.kind in ("number", "header")]
+    for k, r in enumerate(out):
+        if r.is_text and r.kind == "footer" and heads and r.lines and not any(
+                2 * b[3] > r.box[1] + r.box[3] - (b[3] - b[1]) and b[1] + b[3] > height
+                and 2 * r.box[3] > b[1] + b[3] for b in heads):
+            out[k] = text(r, r.lines)
+    out.extend(more)
 
 
 def _merge_nested_text(out: list) -> None:
@@ -3268,6 +3464,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     regions = list(regions)
     owner = _assign_components(boxes, regions)
     from page_segmentation.layout import FURNITURE_KINDS
+    from page_segmentation.reflow import GRAPHIC_KINDS
 
     # body text measures the page (a page number alone is too few letters)
     in_text = np.array([owner[i] >= 0 and regions[owner[i]].is_text
@@ -3288,6 +3485,9 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     # no text at all (a blank or picture page) there is nothing to
     # complete: Otsu would turn paper texture into "letters".
     has_text = any(r.is_text and r.kind not in FURNITURE_KINDS for r in regions)
+    if not has_text and any(not r.is_text and r.kind not in GRAPHIC_KINDS for r in regions):
+        # a page of one large formula or diagram: its rows go on past its box too
+        owner = _grow_along_rows(regions, owner, boxes, pm)
     if has_text:
         owner = _grow_along_rows(regions, owner, boxes, pm)
         # pieces inside a formula/table box belong to it (a numerator
@@ -3310,8 +3510,6 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         extent = (min(b[0] for b in tx), max(b[2] for b in tx))
     if has_text:
         regions, owner = _recover_missed_pictures(regions, owner, boxes, pm, extent, (w, h))
-    from page_segmentation.reflow import GRAPHIC_KINDS
-
     pics = [r.box for r in regions if r.kind in GRAPHIC_KINDS]
     extra, extra_members = (_recover_missed_text(labels, boxes, owner, pm, extent, pics)
                             if has_text else ([], []))
@@ -3471,7 +3669,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
 
         def make_line(glyphs, gb, base, xh, gaps):
             words, word_gaps = split_words(glyphs, gaps, rel * xh)
-            words = _join_letter_spaced(words, word_gaps, spaced_fence)
+            words = _join_punctuation(_join_letter_spaced(words, word_gaps, spaced_fence), base, xh)
             wl = [Word(_union([g.box for g in ws]), ws) for ws in words]
             if len(words) == 1 and base[0] != 0.0:
                 # one word cannot define a baseline direction (letter shapes
@@ -3500,7 +3698,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         pitch = float(np.median(np.diff(bl))) if len(bl) >= 2 else geo.pitch
         out.append(RegionLayout(rbox, r.kind, r.score, True, lines, pitch))
 
-    _furniture_to_text(out)
+    _furniture_to_text(out, h)
     _split_framed_lines(out, pm)
     _verify_captions(out, pm)
     _infer_captions(out, pm)

@@ -397,6 +397,28 @@ Next, in this order:
     headings lose the space between their words (archimedes 109, 288).
     Full check of the three books: nothing worse but one loose row (dvurog 492); parted 118 -> 100, joined 69 -> 63,
     order 33 -> 30, EPUB 3049 -> 3033, word merges 189 -> 188.
+40i. (done 2026-12-24) What the first run on Journey showed:
+    - quotations set in are paragraphs, not dialogue (a full line before another one at the same inset), also inside a
+      larger box; bibliographies and index sub-entries get an entry each;
+    - a loose mark goes to the nearest line (one comma had joined the two columns of the index, page 310);
+    - bars over symbols go to the letters nearest to them, also when an inline formula goes back to the text;
+      words over and under a rule are a fraction (128);
+    - syllable breaks are counted by glyphs when Tesseract's boxes lag behind; English word list; page ranges keep their
+      dash; a loose comma or full stop ends the word before it;
+    - text labelled as page furniture was dropped, and check-lost counted it as furniture: footnotes and captions
+      labelled "footer", the page's last line boxed with the page number (archimedes 50, 69, 159, 165, 202, 228).
+    - letters are placed by the widths learned from the page's cleanly read words (0-0.7% on the wrong side of a
+      gap, Tesseract's boxes up to 18%); touching letters are cut at the joint nearest to there;
+    - the middle of a word over an overlined symbol is no numerator (Journey 26, 27, 71, 75);
+    - dots set in a pattern belong to the picture (functions 90, Journey 60, archimedes 106); a formula or diagram
+      on a page without text grows along its rows (functions 65); "one-to-one" keeps its hyphens at a line end.
+    - the bar of an inline fraction stays in its line when its numerator is nearer, and a letter that sticks out past
+      the bar still belongs to the fraction (dvurog 386, archimedes 321).
+    Check (all pages, before -> after): Journey lost 18 -> 14, torn 91 -> 53, parted 212 -> 95, joined 19 -> 8, loose
+    rows 1893 -> 1687; functions lost 18 -> 7, loose 794 -> 806; archimedes lost 43 -> 41, joined 26 -> 23, loose
+    361 -> 353; dvurog lost 44 -> 42, EPUB 3033 -> 2998, loose 657 -> 680.
+    Not done on purpose: text boxes inside a picture (only functions 40 and Journey 290 of 1297 pages are torn by them).
+    Leftover: Journey 11 (two titles joined with the entry before), a running foot on pages numbered at the top is kept.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
@@ -410,3 +432,6 @@ false lost text (dvurog 394, 248, 153).
 - dvurog1 is another scan of dvurog: it tests scan quality only.
 - A new rule has to help in more than one book. Blind score of functions at `3ffd2e2`: lost 20, torn 6,
   merges 40, loose rows 1133 of 4619, shrunk or cut 58 (143 pages).
+- First score of Journey (320 pages) at `a583e28`, 2026-12-24, before any change: lost 18, torn 91 (63 of them on
+  pages 128 and 290), merges 85 (58 on the contents pages 10-12), loose rows 1893, shrunk or cut 46, order 21 (12 on
+  the index page 310), joined 19, parted 212. From now on Journey is a learning book.
