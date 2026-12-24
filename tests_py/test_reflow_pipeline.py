@@ -1623,6 +1623,45 @@ def test_short_words_of_a_tight_line_are_no_letter_spaced_word():
     assert joined((5, 0, 20), *[(1, 15, 4)] * 2, (4, 40, 20), (4, 40, 20)) == [7, 4, 4]  # an ellipsis
 
 
+def test_a_tilt_is_no_paragraph_indent():
+    from types import SimpleNamespace as NS
+
+    from page_segmentation.reflow import _page_indent
+
+    def region(*starts):
+        lines = [NS(box=(x, 30 * k, 600, 30 * k + 20), words=[NS(box=(x, 0, 300, 20), flush_right=False),
+                                                             NS(box=(312, 0, 600, 20), flush_right=False)])
+                 for k, x in enumerate(starts)]
+        return NS(is_text=True, kind="text", lines=lines)
+    assert _page_indent(NS(regions=[region(158, 100, 100), region(103, 100, 100), region(104, 100, 100)])) == 58
+
+
+def test_footnotes_leave_the_text_above_them():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _text_to_footnotes
+
+    def line(y, xh=20, mark=0):
+        gl = [Glyph((100 + 14 * k, y - xh, 111 + 14 * k, y), [0]) for k in range(6)]
+        words = [Word((100, y - xh, 181, y), gl)]
+        if mark:
+            words.insert(0, Word((90, y - 25, 95, y - 25 + mark), [Glyph((90, y - 25, 95, y - 25 + mark), [0])]))
+        return Line((90, y - 25, 181, y), (0.0, float(y)), float(xh), words)
+
+    def kinds(*blocks, kind="text"):
+        out = [RegionLayout((90, b[0].box[1], 181, b[-1].box[3]), kind, 1.0, True, list(b)) for b in blocks]
+        _text_to_footnotes(out)
+        return [(r.kind, len(r.lines)) for r in out]
+    body = [line(y) for y in (100, 140, 180, 220)]
+    note = [line(260, 15, mark=12), line(290, 15)]
+    assert kinds(body, note) == [("text", 4), ("footnote", 2)]
+    assert kinds(body + note) == [("text", 4), ("footnote", 2)]  # boxed together
+    assert kinds(body + note, kind="footnote") == [("text", 4), ("footnote", 2)]
+    assert kinds(body, note[:1], note[1:]) == [("text", 4), ("footnote", 1), ("footnote", 1)]
+    assert kinds(body, [line(260, 15, mark=17), line(290, 15)]) == [("text", 4), ("footnote", 2)]  # a tall mark
+    assert kinds(body, [line(260, 15), line(290, 15)]) == [("text", 4), ("text", 2)]  # no mark
+    assert kinds(body, [line(260, 15, mark=5), line(290, 15)]) == [("text", 4), ("text", 2)]  # a speck
+    assert kinds(body, [line(260, mark=12), line(300)]) == [("text", 4), ("text", 2)]  # as large as the text
+
+
 def test_letters_are_matched_to_glyphs_by_their_widths():
     from page_segmentation.syllables import _matched
     from page_segmentation.textlayout import Glyph, Word

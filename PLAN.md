@@ -451,6 +451,11 @@ Next, in this order:
     "Илюша. — А"): dashes and whole words are now no part of a letter-spaced word, an ellipsis stays with its word.
     Five books: words merged 293 -> 170, loose rows 4346 -> 4083, EPUB 2970 -> 2958, all else equal or better.
     Left: "p is a", "of a 3" (short pieces only); a few spaced words cut ("Восьмая"); an opening bracket apart.
+40o. (done 2026-12-24) Footnotes the detector took for text (161 pages in four books): small print at the foot of the
+    page from a line with a raised mark on; its paragraphs never go on from the text. Text in a footnote's box goes back.
+    The page's paragraph indent no longer counts offsets below a word space (a tilted scan): archimedes 19, 266, 274,
+    dvurog 9, 163, 224, Journey 185 better; Journey 273 worse (a list set in on both sides, one paragraph per line).
+    Tried for 273 and left out: "lines that end at one place are a column of their own" (1 page right, 5 wrong: verse).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

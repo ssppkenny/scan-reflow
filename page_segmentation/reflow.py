@@ -85,14 +85,15 @@ def _others_left(layout: PageLayout, ri: int) -> float | None:
 
 def _page_indent(layout: PageLayout) -> float:
     """The page's paragraph indent: median of first-line indents of body
-    regions (first line start right of the region's typical start)."""
+    regions (first line start right of the region's typical start by more
+    than a word space: less is a tilt of the page or a letter's shape)."""
     ind = []
     for r in layout.regions:
         if _region_class(r) != "body" or len(r.lines) < 2:
             continue
         v = np.asarray([ln.box[0] for ln in r.lines], dtype=np.float64)
         d = r.lines[0].box[0] - float(np.median(v[v <= np.median(v)]))
-        if d > 0:
+        if d > _word_space(r, 0.0):
             ind.append(d)
     return float(np.median(ind)) if ind else 0.0
 

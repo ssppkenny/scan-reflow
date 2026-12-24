@@ -2791,6 +2791,54 @@ def _text_to_furniture(out: list) -> None:
             out[row[0]] = furniture(r, r.lines, "number")
 
 
+def _text_to_footnotes(out: list) -> None:
+    """Footnotes the detector took for text, or boxed with the text above.
+
+    The small print at the foot of the page, from a line that starts with a
+    raised mark on: whole blocks, or the last lines of a block. Its paragraphs
+    never go on from the text above it.
+    """
+    def marked(ln):
+        """Does the line start with a raised mark: higher than its small
+        letters, with room under it? (All letters stand on the baseline.)"""
+        if len(ln.words) + len(ln.words[0].glyphs) <= 2:
+            return False
+        x0, y0, x1, y1 = ln.words[0].glyphs[0].box
+        base = ln.baseline_at((x0 + x1) / 2)
+        above, over = base - y1, base - ln.x_height - y0  # room under it; how far it rises over the small letters
+        return over > 0 and 3 * above >= ln.x_height and 2 * (y1 - y0) >= ln.x_height
+
+    text = sorted((k for k, r in enumerate(out) if r.is_text and r.kind in ("text", "footnote") and r.lines),
+                  key=lambda k: out[k].box[3], reverse=True)
+    lines = [(k, i) for k in text for i in range(len(out[k].lines) - 1, -1, -1)]  # from the foot up
+    if len(lines) < 3:
+        return
+    xh = np.array([out[k].lines[i].x_height for k, i in lines])
+    large = xh[xh >= np.median(xh)]  # most lines are the text's
+    q1, q3 = np.percentile(large, [25, 75])
+    fence = float(np.median(large)) - max(1.5 * (q3 - q1), 0.1 * float(np.median(large)))
+    start = None
+    for (k, i), x in zip(lines, xh):
+        if x >= fence:
+            break
+        if marked(out[k].lines[i]):
+            start = k, i
+    if start is None or start == lines[-1]:
+        return
+    k0, i0 = start
+    for k in text[:text.index(k0)]:
+        out[k] = RegionLayout(out[k].box, "footnote", out[k].score, True, out[k].lines, out[k].line_pitch)
+    r = out[k0]
+    note = RegionLayout(_union([ln.box for ln in r.lines[i0:]]), "footnote", r.score, True, r.lines[i0:], r.line_pitch)
+    if i0 == 0:
+        out[k0] = note
+    else:
+        # lines as large as the text were no part of the detector's footnote
+        kind = "text" if np.median([ln.x_height for ln in r.lines[:i0]]) >= fence else r.kind
+        out[k0] = RegionLayout(_union([ln.box for ln in r.lines[:i0]]), kind, r.score, True, r.lines[:i0], r.line_pitch)
+        out.append(note)
+
+
 def _merge_nested_text(out: list) -> None:
     """A body text block inside another body text block's box joins it.
 
@@ -3945,6 +3993,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
 
     _furniture_to_text(out, h)
     _text_to_furniture(out)
+    _text_to_footnotes(out)
     _split_framed_lines(out, pm)
     _verify_captions(out, pm)
     _infer_captions(out, pm)
