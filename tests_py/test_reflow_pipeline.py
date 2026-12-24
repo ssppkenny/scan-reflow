@@ -1546,7 +1546,7 @@ def test_a_loose_comma_ends_the_word_before_it():
     assert sizes(quote(0), word(12), word(60), quote(100)) == [4, 4]  # at a line's start and end
     stop = quote(40) + [Glyph((46, 96, 50, 100), [0])]  # a footnote mark and a full stop
     assert sizes(word(0), stop, word(58)) == [5, 3]
-    boxes = np.array([(0, 0, 4, 4), (40, 86, 44, 90), (40, 96, 44, 100), (43, 78, 46, 81), (42, 86, 46, 100)])
+    boxes = np.array([(0, 0, 4, 4), (40, 86, 44, 90), (40, 96, 44, 100), (43, 74, 46, 77), (42, 81, 46, 100)])
 
     def marks(second, *others):
         words = [word(0), [Glyph((40, 78, 46, 100), list(second))], *others]
@@ -1598,6 +1598,41 @@ def test_breaks_are_counted_when_the_readers_boxes_lag_behind():
     lag = [(ch, (100 + 12 * k - 8 * (k > 0), 100, 110 + 12 * k, 120)) for k, ch in enumerate("majestic")]
     set_breaks(layout, lag)
     assert layout.regions[0].lines[0].words[0].breaks == (2, 5)  # ma-jes-tic
+
+
+def test_letters_are_matched_to_glyphs_by_their_widths():
+    from page_segmentation.syllables import _matched
+    from page_segmentation.textlayout import Glyph, Word
+
+    def word(*spans):
+        return Word((spans[0][0], 80, spans[-1][1], 100), [Glyph((a, 80, b, 100), [0]) for a, b in spans])
+
+    learned = ({"f": 0.5, "i": 0.25, "n": 0.6, "a": 0.5, "l": 0.25, "ы": 0.8}, 0.5, 0.1)  # in x-heights of 20
+
+    def places(text, *spans):
+        return _matched([(c, None) for c in text], word(*spans), 20.0, learned)
+    # "fi" is one glyph: "fi-nal" breaks after the first one
+    assert places("final", (0, 15), (17, 29), (31, 41), (43, 48))[1:] == [None, 1, 2, 3, 4]
+    # "ы" is two glyphs: none of them alone
+    assert places("ына", (0, 11), (13, 17), (19, 31), (33, 43))[1:] == [2, 3, 4]
+    assert places("nn", (0, 12), (14, 70)) is None  # a letter was not read
+
+
+def test_a_word_breaks_at_its_own_hyphen_without_a_second_one():
+    from page_segmentation.reflow import _fill_rows
+    from page_segmentation.syllables import _after_hyphens
+    from page_segmentation.textlayout import Glyph, Line, Word
+
+    assert _after_hyphens("so-called") == [3]
+    assert _after_hyphens("one-to-one") == [4, 7]
+    assert _after_hyphens("x-axis") == [] and _after_hyphens("1780-1840") == []
+
+    def item(n, **kw):
+        gl = [Glyph((12 * k, 0, 12 * k + 10, 20), [0]) for k in range(n)]
+        wd = Word((0, 0, 12 * n - 2, 20), gl, **kw)
+        return (0, 0, 0, wd, Line(wd.box, (0.0, 20.0), 20.0, [wd]), False, (0, n))
+    rows = _fill_rows([item(4), item(9, breaks=(3,), hyphen_breaks=(3,)), item(2)], 100.0, 0.0, 8.0, 2.0, 1.0, None, 1.5)
+    assert [[len(it[3].glyphs) for it, *_ in row] for row in rows] == [[4, 3], [6, 2]]
 
 
 def test_a_range_of_pages_keeps_its_dash_at_a_line_end():

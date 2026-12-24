@@ -57,6 +57,7 @@ class Word:
     box: Box
     glyphs: list[Glyph]
     breaks: tuple[int, ...] = ()  # glyph counts before which it may be broken (syllables.py)
+    hyphen_breaks: tuple[int, ...] = ()  # those of them right after the word's own hyphen ("so-called")
     flush_right: bool = False  # the page number of a contents entry
     own_hyphen: bool = False  # the hyphen it ends with at a line end is part of the word ("что-то")
 
@@ -2578,7 +2579,7 @@ def _join_punctuation(words: list[list[Glyph]], base, x_height: float, boxes=Non
         if boxes is None:
             return False
         low = max((boxes[c] for c in g.components), key=lambda q: q[3])
-        return low[3] - low[1] < 0.6 * x_height
+        return low[3] - low[1] < 0.8 * x_height  # (a comma with a long tail)
 
     def kind(w):
         kinds = [_mark_kind(g, base, x_height) for g in w]

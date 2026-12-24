@@ -113,6 +113,12 @@ def _syllables(word: str) -> list[int]:
     return []  # digits, formulas, mixed scripts: never broken
 
 
+def _after_hyphens(word: str) -> list[int]:
+    """Letter positions right after a hyphen inside `word`, two letters or more on both sides."""
+    return [i for i in range(3, len(word) - 1) if word[i - 1] == "-" and word[i - 3:i - 1].isalpha()
+            and word[i:i + 2].isalpha()]
+
+
 def _gap_at(word: Word, left, right) -> int | None:
     """How many glyphs of `word` stand before the gap between two letters."""
     lo, hi = (left[0] + left[2]) / 2, (right[0] + right[2]) / 2  # the letters' centres
@@ -188,6 +194,45 @@ def _placed(read, word: Word, x_height: float, learned):
     return out
 
 
+def _matched(read, word: Word, x_height: float, learned) -> list[int | None] | None:
+    """For each place between two letters read, the number of glyphs before it
+    (None inside a glyph): letters and glyphs matched by their widths. A
+    glyph may hold up to three touching letters ("fi"), a letter be broken in
+    two or three. None when some glyph does not fit (a letter misread).
+    """
+    if learned is None or not read:
+        return None
+    widths, usual, gap = learned
+    own = [widths.get(c, usual) for c, _ in read]
+    boxes = [(g.box[0] / x_height, g.box[2] / x_height) for g in word.glyphs]
+    n, m = len(own), len(boxes)
+    best = np.full((n + 1, m + 1), np.inf)
+    back: dict[tuple[int, int], tuple[int, int]] = {}
+    best[0, 0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            for a, b in ((1, 1), (2, 1), (3, 1), (1, 2), (1, 3)):
+                if a > i or b > j or not np.isfinite(best[i - a, j - b]):
+                    continue
+                # touching letters have no gap between them
+                letters = sum(own[i - a:i])
+                ink = max(q[1] for q in boxes[j - b:j]) - boxes[j - b][0]
+                off = max(0.0, letters - ink, ink - letters - gap * (a - 1))
+                if 2 * off > usual:
+                    continue
+                cost = best[i - a, j - b] + off + (a + b - 2) * gap
+                if cost < best[i, j]:
+                    best[i, j], back[i, j] = cost, (i - a, j - b)
+    if not np.isfinite(best[n, m]):
+        return None
+    places: list[int | None] = [None] * (n + 1)
+    at = (n, m)
+    while at in back:
+        places[at[0]] = at[1]
+        at = back[at]
+    return places
+
+
 def _part_letters(word: Word, left, right, labels: np.ndarray, x_height: float) -> bool:
     """Cut the glyph that holds two touching letters between them, where
     their ink is thin; False when it is no thin joint."""
@@ -234,6 +279,9 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
         k = np.nonzero((cx > x0) & (cx < x1) & (cy > y0) & (cy < y1))[0]
         return [characters[i] for i in k[np.argsort(cx[k])]]
 
+    matched: dict[int, int | None] = {}  # id of a letter read -> glyphs up to its end
+    alive = []  # those letters: an id is only good while its object lives
+
     learned = _letter_widths((read_in(w), w, ln.x_height) for r in layout.regions if r.is_text
                              for ln in r.lines for w in ln.words)
 
@@ -242,7 +290,11 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
         the number of glyphs before the first one (None unless every character
         has its own glyph)."""
         got = read_in(word)
+        places = _matched(got, word, x_height, learned) if len(got) != len(word.glyphs) else None
         got = _placed(got, word, x_height, learned) or got
+        if places is not None:  # each letter remembers how many glyphs end with it
+            alive.append(got[:])
+            matched.update({id(c): k for c, k in zip(got, places[1:])})
         skipped = 0 if len(got) == len(word.glyphs) else None
         # punctuation around the word
         while got and not got[0][0].isalpha():
@@ -250,10 +302,11 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
             skipped = skipped + 1 if skipped is not None else None
         while got and not got[-1][0].isalpha():
             got.pop()
-        # a speck read as punctuation inside a word ("от,вечал"): only when
+        # a speck read as punctuation inside a word ("от,вечал"; not the hyphen
+        # of "text-book", which would get a second one): only when
         # the letters alone are a known word, else two words were run together
         plain = [g for g in got if g[0].isalpha()]
-        if len(plain) < len(got) and "".join(c for c, _ in plain).lower() in _words():
+        if len(plain) < len(got) and all(c != "-" for c, _ in got) and "".join(c for c, _ in plain).lower() in _words():
             got, skipped = plain, None
         return (got, skipped) if all(len(c) == 1 for c, _ in got) else ([], None)
 
@@ -271,7 +324,7 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
         for ln in r.lines:
             cut = ends_with_hyphen(ln)
             for n, w in enumerate(ln.words):
-                w.breaks, w.own_hyphen = (), False
+                w.breaks, w.hyphen_breaks, w.own_hyphen = (), (), False
                 got, skipped = letters(w, ln.x_height)
                 if cut and n == len(ln.words) - 1:
                     # (a line of one hyphenated word: three pieces, left alone)
@@ -289,26 +342,37 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
                     at = _syllables(spelled[0]) + [len(spelled[0]) + i for i in _syllables(spelled[1])]
                 else:
                     at = _syllables("".join(spelled))
+                hyphens = {len(spelled[0]) * k + i for k, s in enumerate(spelled) for i in _after_hyphens(s)}
+                at = sorted({*at, *hyphens})
                 start = 0
                 for word, p, skip in parts:
-                    if skip is not None:  # a glyph for each letter: count them
-                        found = [_counted(word, skip + i - start, p[i - start - 1][1], p[i - start][1], ln.x_height)
-                                 for i in at if start < i < start + len(p)]
+                    here = [i for i in at if start < i < start + len(p)]
+
+                    def broken_at(found):
+                        found = [g if g and g < len(word.glyphs) else None for g in found]
                         word.breaks = tuple(sorted({g for g in found if g is not None}))
-                        count += len(word.breaks)
+                        word.hyphen_breaks = tuple(sorted({g for g, i in zip(found, here)
+                                                           if g is not None and i in hyphens}))
+                        return len(word.breaks)
+
+                    if skip is not None:  # a glyph for each letter: count them
+                        count += broken_at([_counted(word, skip + i - start, p[i - start - 1][1], p[i - start][1],
+                                                     ln.x_height) for i in here])
                         start += len(p)
                         continue
+                    if p and all(id(c) in matched for c in p):
+                        found = [matched[id(p[i - start - 1])] for i in here]
+                        if None not in found or labels is None:
+                            count += broken_at(found)
+                            start += len(p)
+                            continue
                     if labels is not None and word.glyphs:
-                        for i in at:
-                            if start < i < start + len(p):
-                                pair = p[i - start - 1][1], p[i - start][1]
-                                if not _overlapping(*pair) and _gap_at(word, *pair) is None:
-                                    _part_letters(word, *pair, labels, ln.x_height)
-                    found = (_gap_at(word, p[i - start - 1][1], p[i - start][1])
-                             for i in at if start < i < start + len(p)
-                             and not _overlapping(p[i - start - 1][1], p[i - start][1]))
-                    word.breaks = tuple(sorted({g for g in found if g is not None}))
-                    count += len(word.breaks)
+                        for i in here:
+                            pair = p[i - start - 1][1], p[i - start][1]
+                            if not _overlapping(*pair) and _gap_at(word, *pair) is None:
+                                _part_letters(word, *pair, labels, ln.x_height)
+                    count += broken_at([None if _overlapping(p[i - start - 1][1], p[i - start][1])
+                                        else _gap_at(word, p[i - start - 1][1], p[i - start][1]) for i in here])
                     start += len(p)
             halves = halves_next if cut else None
     return count

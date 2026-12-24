@@ -443,6 +443,10 @@ Next, in this order:
     to break a line), others within 3; no other measure worse in total.
     Still seen: ";" with a long tail not joined; "waste-d", "infinitel-y", "text--book", "halfunconsciously";
     a footnote run on from the text (113), limits of an integral adrift (143).
+40m. (done 2026-12-24) Syllable breaks: letters read are matched to glyphs by their widths (`_matched`), so "fi" and the
+    two parts of "ы" no longer shift a break; a word may break after its own hyphen without a second one
+    (`Word.hyphen_breaks`). Loose rows in five books 4430 -> 4346, all else equal.
+    Tried and left out: keeping a line-end hyphen when both halves are known words (10 right, 140 wrong).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

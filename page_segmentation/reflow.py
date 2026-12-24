@@ -295,6 +295,7 @@ def _split_item(it: tuple, n: int) -> tuple[tuple, tuple]:
     head = part(wd.glyphs[:n], ())
     tail = part(wd.glyphs[n:], tuple(b - n for b in wd.breaks if b > n))
     tail.own_hyphen = wd.own_hyphen
+    tail.hyphen_breaks = tuple(b - n for b in wd.hyphen_breaks if b > n)
     return ((ri, li, wi, head, ln, False, (g0, g0 + n)),
             (ri, li, wi, tail, ln, hyphenated, (g0 + n, g1)))
 
@@ -337,7 +338,7 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
     and the next one are one word: inside a row they are joined without the
     hyphen (unless it is the word's own), at a row's end the hyphen stays.
     With a printed `hyphen` to copy, words may also be broken at their
-    syllables. A row that ends inside a word costs as much as one whose
+    syllables; after a word's own hyphen they may be broken without one. A row that ends inside a word costs as much as one whose
     spaces are `loose` times the natural ones: only a looser row is worth
     a broken word.
     """
@@ -347,7 +348,7 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
     pieces: list[tuple[int, int, int]] = []
     for i, it in enumerate(items):
         n = len(it[3].glyphs)
-        cuts = [b for b in it[3].breaks if 0 < b < n] if hyphen is not None else []
+        cuts = [b for b in (it[3].breaks if hyphen is not None else it[3].hyphen_breaks) if 0 < b < n]
         ends = [0, *cuts, n]
         pieces += [(i, g0, g1) for g0, g1 in zip(ends, ends[1:])]
     drops = [it[5] and i + 1 < len(items) and not it[3].own_hyphen for i, it in enumerate(items)]
@@ -378,7 +379,7 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
                 spaces += not joins[i0]
                 i0, g0 = i, first
             inside = g1 < len(items[i][3].glyphs)
-            w = x + width(i, g0, g1) + (joint + hyphen_w if inside else 0.0)
+            w = x + width(i, g0, g1) + (joint + hyphen_w if inside and g1 not in items[i][3].hyphen_breaks else 0.0)
             left = room - w
             if left < -1e-6 and b > a:
                 if x > room:
@@ -421,7 +422,7 @@ def _fill_rows(items: list[tuple], avail: float, start: float, space: float, joi
             if not row and k + 1 == b and w > room:  # wider than the row: shrink it
                 w, sc = float(room), room / w
             row.append((it[:3] + (wd, it[4], dropped) + it[6:], w, sc, glued))
-            if g1 < whole:
+            if g1 < whole and g1 not in items[i][3].hyphen_breaks:
                 row.append((hyphen, hyphen_w, 1.0, True))
             glued = joined
             k += 1
