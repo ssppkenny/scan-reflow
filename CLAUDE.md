@@ -125,3 +125,7 @@ from `Enclosure.tex` (Gupta, Janardan, Smid, Dasgupta, 1995), sections 3–4.
   works as before. The word list for real hyphens ("что-то") is made by
   `pixi run get-words` (models/words/ru.txt and en.txt, not in git). Letters are placed by the
   widths learned from the page's own clean words, not by Tesseract's boxes (they lag up to a letter). `BookSession(..., syllables=True)` turns it on (app, check-phone).
+- PDF and languages (2026-12-25): `page_segmentation/documents.py` `open_document(path)` chooses the reader by the
+  file's content; PDF goes through PDFium with ctypes (`pdf_native.py`; library from the conda-forge `pypdfium2` dep on
+  the desktop, `android/recipes/flet-libpdfium` on the phone). `languages.py`: 36 book languages, Tesseract data fetched
+  on demand. Android app: `android/README.md`, `pixi run build-android`.

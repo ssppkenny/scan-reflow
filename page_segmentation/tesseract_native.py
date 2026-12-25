@@ -12,17 +12,34 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["available", "hocr", "data_folder"]
+__all__ = ["available", "hocr", "data_folder", "use_data_folder"]
 
 _PAGE_LAYOUT_AUTO = 3  # --psm 3
 _lib = None
 _apis: dict[str, int] = {}
 _lock = threading.Lock()
+_folder: Path | None = None
+
+
+def use_data_folder(folder: str | os.PathLike) -> None:
+    """Take the language data from a folder that can be written to, where
+    more languages are added; the bundled ones are linked into it."""
+    global _folder
+    bundled, folder = data_folder(), Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    for data in bundled.glob("*.traineddata"):
+        link = folder / data.name
+        if link.is_symlink():
+            link.unlink()  # (an update of the app moves its files)
+        if not link.exists():
+            link.symlink_to(data)
+    _folder = folder
 
 
 def data_folder() -> Path:
-    """Folder with the bundled ``*.traineddata`` files."""
-    return Path(__file__).resolve().parent.parent / "models" / "tessdata"
+    """Folder with the ``*.traineddata`` files: the bundled ones, or the one
+    set with `use_data_folder`."""
+    return _folder or Path(__file__).resolve().parent.parent / "models" / "tessdata"
 
 
 def _load():

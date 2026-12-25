@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 
 from page_segmentation import syllables as _syllables
+from page_segmentation.languages import DEFAULT as DEFAULT_LANGUAGE
+from page_segmentation.languages import BookLanguage
 from page_segmentation.layout import LayoutDetector, Region, default_model_path, fallback_regions
 from page_segmentation.reflow import ReflowResult, reflow, render
 from page_segmentation.shadow import remove_fold_shadow
@@ -79,16 +81,18 @@ class BookSession:
 
     def __init__(self, source, detector: LayoutDetector | None = None,
                  straighten: bool = True, cache_pages: int = 8,
-                 orientation_sample: int = 5, syllables: bool = False):
+                 orientation_sample: int = 5, syllables: bool = False,
+                 language: BookLanguage = DEFAULT_LANGUAGE, quarter_turns: int | None = None):
         self.source = source
         self.detector = detector
         self.do_straighten = straighten
         self._pages: OrderedDict[int, np.ndarray] = OrderedDict()
         self._analyses: OrderedDict[int, PageAnalysis] = OrderedDict()
-        self.syllables = syllables and _syllables.available()
+        self.language = language
+        self.syllables = syllables and _syllables.available(language)
         self._cache = cache_pages
         self._sample = orientation_sample
-        self._turns: int | None = None
+        self._turns = quarter_turns  # (known from an earlier reading of the book)
 
     @property
     def quarter_turns(self) -> int:
@@ -193,11 +197,20 @@ class BookSession:
                 cv2.putText(vis, str(n), (g.box[0], g.box[1] - 2), font, 0.3, (0, 120, 255), 1)
         return vis
 
+    def set_language(self, language: BookLanguage) -> None:
+        """Read and break the words in another language from now on."""
+        if language != self.language:
+            self.language = language
+            self.syllables = _syllables.available(language)
+            for a in self._analyses.values():
+                a.syllables_read = False
+
     def _find_syllables(self, a: PageAnalysis) -> None:
         """Read the page's words once, for breaking them at syllables."""
         if self.syllables and not a.syllables_read:
             a.syllables_read = True
-            _syllables.set_breaks(a.layout, _syllables.read_characters(a.image), a.labels)
+            _syllables.set_breaks(a.layout, _syllables.read_characters(a.image, self.language), a.labels,
+                                  self.language)
 
     def reflow(self, a: PageAnalysis, width: int, zoom: float,
                include_furniture: bool = False) -> tuple[ReflowResult, np.ndarray]:

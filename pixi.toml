@@ -47,6 +47,7 @@ setuptools = ">=84.2.1,<85"
 onnxruntime = ">=1.32.0,<2"
 flet = ">=1.1.4,<2"
 pyphen = ">=0.19.0,<0.20"
+pypdfium2 = ">=5.16.0,<6"
 
 [pypi-dependencies]
 flet-desktop = "==1.1.4"

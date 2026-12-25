@@ -13,6 +13,7 @@ import ctypes.util
 import os
 import sys
 import threading
+import time
 from ctypes import POINTER, Structure, c_char_p, c_int, c_uint, c_ulong, c_void_p
 
 import numpy as np
@@ -27,6 +28,15 @@ _lib = None
 
 class _Rect(Structure):
     _fields_ = [("x", c_int), ("y", c_int), ("w", c_uint), ("h", c_uint)]
+
+
+class _Message(Structure):  # ddjvu_message_error_t; the other messages begin with the same tag
+    _fields_ = [("tag", c_int), ("context", c_void_p), ("document", c_void_p), ("page", c_void_p),
+                ("job", c_void_p), ("message", c_char_p), ("function", c_char_p), ("filename", c_char_p),
+                ("lineno", c_int)]
+
+
+_ERROR = 0  # tag of an error message
 
 
 def _candidates():
@@ -87,6 +97,7 @@ class NativeDjvuDocument:
     def __init__(self, path: str | os.PathLike):
         self.path = str(path)
         self._doc = self._context = self._format = None
+        self._error = ""  # DjVuLibre's last error message
         if not os.path.isfile(self.path):
             raise FileNotFoundError(self.path)
         self._lib = lib = load_library()
@@ -95,7 +106,7 @@ class NativeDjvuDocument:
         self._doc = lib.ddjvu_document_create_by_filename_utf8(self._context, self.path.encode("utf-8"), 1)
         if not self._doc or self._wait(lib.ddjvu_document_job(self._doc)) != _JOB_OK:
             self.close()
-            raise ValueError(f"not a readable DjVu file: {self.path}")
+            raise ValueError(f"not a readable DjVu file: {self.path} {self._error}")
         self._pages = lib.ddjvu_document_get_pagenum(self._doc)
         self._format = lib.ddjvu_format_create(_FORMAT_GREY8, 0, None)
         lib.ddjvu_format_set_row_order(self._format, 1)
@@ -103,11 +114,29 @@ class NativeDjvuDocument:
 
     def _wait(self, job) -> int:
         lib = self._lib
-        while (status := lib.ddjvu_job_status(job)) < _JOB_OK:
-            lib.ddjvu_message_wait(self._context)
-            while lib.ddjvu_message_peek(self._context):
-                lib.ddjvu_message_pop(self._context)
+        self._error, patience = "", 50
+        while (status := lib.ddjvu_job_status(job)) != _JOB_OK:
+            if status < _JOB_OK:
+                lib.ddjvu_message_wait(self._context)
+            elif self._error or patience == 0:
+                break
+            else:
+                # between a page's decoding and the notice of its size the
+                # library says "failed" for a moment, without an error
+                patience -= 1
+                time.sleep(0.01)
+            self._read_messages()
+        self._read_messages()
         return status
+
+    def _read_messages(self) -> None:
+        """Empty the message queue, keeping the last error."""
+        lib = self._lib
+        while message := lib.ddjvu_message_peek(self._context):
+            if ctypes.cast(message, POINTER(c_int)).contents.value == _ERROR:
+                text = ctypes.cast(message, POINTER(_Message)).contents.message
+                self._error = (text or b"").decode("utf-8", "replace")
+            lib.ddjvu_message_pop(self._context)
 
     def __len__(self) -> int:
         return self._pages
@@ -123,7 +152,7 @@ class NativeDjvuDocument:
             job = lib.ddjvu_page_job(page)
             try:
                 if self._wait(job) != _JOB_OK:
-                    raise ValueError(f"page {page_index} cannot be decoded")
+                    raise ValueError(f"page {page_index} cannot be decoded: {self._error}")
                 w, h = lib.ddjvu_page_get_width(page), lib.ddjvu_page_get_height(page)
                 out = np.full((h, w), 255, np.uint8)
                 rect = _Rect(0, 0, w, h)

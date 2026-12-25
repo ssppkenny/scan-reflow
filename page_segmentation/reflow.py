@@ -23,7 +23,7 @@ import numpy as np
 
 from page_segmentation.layout import FURNITURE_KINDS
 from page_segmentation.formulas import break_row
-from page_segmentation.textlayout import Line, PageLayout, RegionLayout, Word
+from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word
 
 __all__ = ["Placement", "ReflowResult", "reflow", "render", "paragraphs", "starts_paragraph"]
 
@@ -37,7 +37,8 @@ class Placement:
     dst: tuple[int, int, int, int]   # destination box (x0, y0, x1, y1), output pixels
     hyphen_dropped: bool = False     # the word's last glyph, a line-end hyphen, is left out
     glyphs: tuple[int, int] | None = None  # only these glyphs of the word (a word broken at a syllable)
-    hyphen_added: bool = False       # a copy of a printed hyphen, after a word broken at a syllable
+    hyphen_added: bool = False       # a hyphen after a word broken at a syllable: a copy of a printed one,
+    #                                  or one to draw (word -1) on a page without any
 
 
 @dataclass(frozen=True)
@@ -327,6 +328,17 @@ def _split_item(it: tuple, n: int) -> tuple[tuple, tuple]:
     tail.hyphen_breaks = tuple(b - n for b in wd.hyphen_breaks if b > n)
     return ((ri, li, wi, head, ln, False, (g0, g0 + n)),
             (ri, li, wi, tail, ln, hyphenated, (g0 + n, g1)))
+
+
+def _drawn_hyphen(ln: Line, ri: int, li: int) -> tuple:
+    """A hyphen to draw on a page that has none printed, as an item of
+    :func:`_fill_rows` (word index -1): in x-heights as wide, thick and high
+    above the baseline as the hyphens of nine books (medians 0.5, 0.2, 0.52)."""
+    x = ln.box[0]
+    y = ln.baseline_at(x + ln.x_height / 4) - 0.52 * ln.x_height
+    thick = max(1.0, 0.2 * ln.x_height)
+    box = (x, int(round(y - thick / 2)), x + max(1, int(round(ln.x_height / 2))), int(round(y + thick / 2)))
+    return ri, li, -1, Word(box, [Glyph(box, [])]), ln, False, (0, 1)
 
 
 def _printed_hyphen(layout: PageLayout, ri: int) -> tuple | None:
@@ -947,7 +959,11 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             fw = items[0][3].box
             indent = min(indent, max(0.0, avail - (fw[2] - fw[0]) * zoom))
         joint = _letter_gap([layout.regions[ri].lines[li] for ri, li in refs]) * zoom
-        hyphen = _printed_hyphen(layout, refs[0][0]) if any(it[3].breaks for it in items) else None
+        hyphen = None
+        breakable = sorted((it for it in items if it[3].breaks), key=lambda it: it[4].x_height)
+        if breakable:
+            usual = breakable[len(breakable) // 2]  # (a heading or an inverted box may share the block)
+            hyphen = _printed_hyphen(layout, refs[0][0]) or _drawn_hyphen(usual[4], *usual[:2])
         out_lines: list[list[tuple]] = []
         starts: list[float] = []
         if cls == "verse":
@@ -1023,7 +1039,8 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                 h = (wd.box[3] - wd.box[1]) * zoom * sc
                 dst = (int(round(xcur)), int(round(top)), int(round(xcur + w)), int(round(top + h)))
                 whole = span == (0, len(_ln.words[wi].glyphs))
-                placements.append(Placement(ri, li, wi, wd.box, dst, dropped, None if whole else span,
+                src = (0, 0, 0, 0) if it is hyphen and wi < 0 else wd.box  # (a drawn hyphen)
+                placements.append(Placement(ri, li, wi, src, dst, dropped, None if whole else span,
                                             it is hyphen))
                 xcur += w
             y_base_prev, prev_desc = base, desc
@@ -1103,6 +1120,12 @@ def render(result: ReflowResult, gray: np.ndarray, labels: np.ndarray | None,
                                          for w in ln.words for g in w.glyphs
                                          for c in g.components}))
     for p in result.placements:
+        if p.hyphen_added and p.word < 0:
+            dark = gray <= cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]
+            ink = int(np.median(local[dark])) if dark.any() else 0
+            dx0, dy0, dx1, dy1 = p.dst
+            out[max(0, dy0):max(dy1, dy0 + 1), max(0, dx0):max(dx1, dx0 + 1)] = ink
+            continue
         x0, y0, x1, y1 = p.src
         graphic = p.word < 0 and layout.regions[p.region].kind in GRAPHIC_KINDS
         crop = (glob if graphic else local)[y0:y1, x0:x1]

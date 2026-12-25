@@ -23,40 +23,38 @@ import cv2
 import numpy as np
 
 from page_segmentation import tesseract_native
+from page_segmentation.languages import DEFAULT, BookLanguage
 from page_segmentation.textlayout import PageLayout, Word
 
 __all__ = ["available", "read_characters", "set_breaks"]
 
-# script -> hyphenation patterns; the page is read in both languages at once
-PATTERNS = {"cyrillic": "ru_RU", "latin": "en_US"}
-TESSERACT_LANGUAGES = "rus+eng"
+TESSERACT_LANGUAGES = DEFAULT.tesseract
 _LISTS = Path(__file__).resolve().parent.parent / "models" / "words"  # pixi run get-words
 WORDS = {"rus": _LISTS / "ru.txt", "eng": _LISTS / "en.txt"}
 # Russian spelling: these are always joined to a word by a hyphen
 PARTICLES = frozenset({"то", "либо", "нибудь", "таки", "ка"})
 PREFIXES = frozenset({"кое", "кой", "во", "по"})
-_CYRILLIC, _LATIN = re.compile("[а-яё]+", re.I), re.compile("[a-z]+", re.I)
 _CHAR = re.compile(r"x_bboxes (\d+) (\d+) (\d+) (\d+); x_conf [\d.]+'>([^<]*)<")
 
 
-def available() -> bool:
+def available(language: BookLanguage = DEFAULT) -> bool:
     """Are Tesseract and the hyphenation patterns installed?"""
     try:
         import pyphen  # noqa: F401
     except ImportError:
         return False
-    return shutil.which("tesseract") is not None or tesseract_native.available(TESSERACT_LANGUAGES)
+    return shutil.which("tesseract") is not None or tesseract_native.available(language.tesseract)
 
 
-def read_characters(gray: np.ndarray) -> list[tuple[str, tuple[int, int, int, int]]]:
+def read_characters(gray: np.ndarray, language: BookLanguage = DEFAULT) -> list[tuple[str, tuple[int, int, int, int]]]:
     """The characters of a page with their boxes (empty when reading fails).
     Without the ``tesseract`` program (on the phone) its library is called."""
     if shutil.which("tesseract") is None:
-        return _characters(tesseract_native.hocr(gray, TESSERACT_LANGUAGES))
+        return _characters(tesseract_native.hocr(gray, language.tesseract))
     ok, png = cv2.imencode(".png", gray)
     if not ok:
         return []
-    done = subprocess.run(["tesseract", "stdin", "stdout", "-l", TESSERACT_LANGUAGES, "--psm", "3",
+    done = subprocess.run(["tesseract", "stdin", "stdout", "-l", language.tesseract, "--psm", "3",
                            "-c", "hocr_char_boxes=1", "hocr"], input=png.tobytes(), capture_output=True,
                           env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     if done.returncode != 0:
@@ -108,20 +106,21 @@ def is_own_hyphen(left: str, right: str, words: dict[str, int] | None = None) ->
     return right in PARTICLES and words.get(left, 0) >= 2  # a rare entry may be a piece of a word
 
 
-def _syllables(word: str) -> list[int]:
+def _syllables(word: str, language: BookLanguage = DEFAULT) -> list[int]:
     """Letter positions where `word` may be broken."""
     if "-" in word:  # each part on its own; not at the hyphen, it would get a second one
         out, start = [], 0
         for part in word.split("-"):
-            out += [start + p for p in _syllables(part)]
+            out += [start + p for p in _syllables(part, language)]
             start += len(part) + 1
         return out
     if any(a.islower() and b.isupper() for a, b in zip(word, word[1:])):
         return []  # two words run together
-    for script, pattern in (("cyrillic", _CYRILLIC), ("latin", _LATIN)):
-        if pattern.fullmatch(word):
-            return [int(p) for p in _patterns(PATTERNS[script]).positions(word.lower())]
-    return []  # digits, formulas, mixed scripts: never broken
+    name = language.patterns_for(word)
+    if name is None:
+        return []  # digits, formulas, mixed scripts: never broken
+    # (not where the spelling changes at the break, as in Hungarian "asszony")
+    return [int(p) for p in _patterns(name).positions(word.lower()) if getattr(p, "data", None) is None]
 
 
 def _after_hyphens(word: str) -> list[int]:
@@ -278,7 +277,8 @@ def _part_letters(word: Word, left, right, labels: np.ndarray, x_height: float) 
     return False
 
 
-def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None) -> int:
+def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None,
+               language: BookLanguage = DEFAULT) -> int:
     """Fill ``Word.breaks`` and ``Word.own_hyphen`` of the text words of
     `layout`; returns the number of breaks.
 
@@ -290,6 +290,7 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
 
     if not characters:
         return 0
+    words = _words() if language.has_word_list else {}
     boxes = np.array([b for _, b in characters], dtype=np.float64)
     cx, cy = (boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2
     count = 0
@@ -333,7 +334,7 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
         # of "text-book", which would get a second one): only when
         # the letters alone are a known word, else two words were run together
         plain = [g for g in got if g[0].isalpha()]
-        if len(plain) < len(got) and all(c != "-" for c, _ in got) and "".join(c for c, _ in plain).lower() in _words():
+        if len(plain) < len(got) and all(c != "-" for c, _ in got) and "".join(c for c, _ in plain).lower() in words:
             got, skipped = plain, None
         return (got, skipped) if all(len(c) == 1 for c, _ in got) else ([], None)
 
@@ -364,11 +365,11 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
                 if not all(p[1] for p in parts):
                     continue
                 spelled = ["".join(c for c, _ in p[1]) for p in parts]
-                if len(parts) == 2 and is_own_hyphen(*spelled):
+                if len(parts) == 2 and is_own_hyphen(*spelled, words):
                     parts[0][0].own_hyphen = True
-                    at = _syllables(spelled[0]) + [len(spelled[0]) + i for i in _syllables(spelled[1])]
+                    at = _syllables(spelled[0], language) + [len(spelled[0]) + i for i in _syllables(spelled[1], language)]
                 else:
-                    at = _syllables("".join(spelled))
+                    at = _syllables("".join(spelled), language)
                 hyphens = {len(spelled[0]) * k + i for k, s in enumerate(spelled) for i in _after_hyphens(s)}
                 at = sorted({*at, *hyphens})
                 start = 0

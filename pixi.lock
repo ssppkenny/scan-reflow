@@ -219,6 +219,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pthread-stubs-0.4-hb001647_1004.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pugixml-1.15-h56317a2_1.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/py-opencv-5.1.0-headless_h21b9409_1.conda
+      - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pypdfium2-5.16.0-py314h9455b70_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.14.11-h44ed58d_100_cp314.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyyaml-6.0.5-py314h0e0a800_0.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/pyzmq-27.3.0-py312h6ba1a2d_1.conda
@@ -3436,6 +3437,19 @@ packages:
     - py-opencv >=5.1.0,<6.0a0
   size: 3213245
   timestamp: 1796486788167
+- conda: https://conda.anaconda.org/conda-forge/osx-arm64/pypdfium2-5.16.0-py314h9455b70_0.conda
+  sha256: 0e8aa2fc5f1182620c0d88038911e62fa62e42128b439eb75cb0bd36c7c764f3
+  md5: 949c8f4ffa9aa440eac6916eea891833
+  depends:
+  - python
+  - __osx >=13.0
+  - python_abi 3.14.* *_cp314
+  license: Apache-2.0
+  purls:
+  - pkg:pypi/pypdfium2?source=hash-mapping
+  run_exports: {}
+  size: 3923205
+  timestamp: 1798139712797
 - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.14.11-h44ed58d_100_cp314.conda
   build_number: 100
   sha256: d66a4a268fa8169ee966aa43aaf79e1680e2989381f89668a4004d5cf3092a4a

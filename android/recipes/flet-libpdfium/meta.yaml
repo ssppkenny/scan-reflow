@@ -1,0 +1,17 @@
+# PDFium as built by github.com/bblanchon/pdfium-binaries; build.sh checks the library
+{% set version = "8230" %}
+
+package:
+  name: flet-libpdfium
+  version: '{{ version }}'
+  platforms: [android]
+
+source:
+  url: https://github.com/bblanchon/pdfium-binaries/releases/download/chromium%2F{{ version }}/pdfium-android-arm64.tgz
+  strip: 0
+
+build:
+  number: 1
+
+about:
+  license: BSD-3-Clause AND Apache-2.0

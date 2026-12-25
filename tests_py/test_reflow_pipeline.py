@@ -917,9 +917,29 @@ def test_word_is_broken_at_a_syllable_with_a_printed_hyphen():
     assert got[2][:2] == (1, 1) and got[2][3]
     assert got[3][:4] == (0, 1, (5, 10), False) and got[3][4] > got[1][4]
     assert res.placements[2].dst[2] <= 150
-    # without syllables, or without a hyphen to copy, the word moves whole
-    for other in (_spelled([[4, 10], [5, 6], [4]], hyphen=1), _spelled([[4, (10, (3, 5, 8))], [5, 6], [4]])):
-        assert not any(p.hyphen_added or p.glyphs for p in reflow(other, 150, margin=0).placements)
+    # without syllables the word moves whole
+    whole = reflow(_spelled([[4, 10], [5, 6], [4]], hyphen=1), 150, margin=0)
+    assert not any(p.hyphen_added or p.glyphs for p in whole.placements)
+
+
+def test_a_page_without_hyphens_gets_a_drawn_one():
+    layout = _spelled([[4, (10, (3, 5, 8))], [5, 6], [4]])
+    res = reflow(layout, 150, margin=0)
+    drawn = [p for p in res.placements if p.hyphen_added]
+    assert drawn and all(p.word == -1 for p in drawn)
+    x0, y0, x1, y1 = drawn[0].dst
+    assert x1 - x0 == 10 and y1 - y0 == 4 and x1 <= 150  # half and a fifth of the x-height
+    page = np.full((800, 2000), 255, np.uint8)
+    page[300:320, 300:400] = 30  # some ink
+    out = render(res, page, None, layout)
+    assert (out[y0:y1, x0:x1] < 60).all()
+
+
+def test_the_drawn_hyphen_has_the_size_of_the_broken_word():
+    layout = _spelled([[4, 4], [4, (10, (3, 5, 8))], [5, 6], [4]])
+    layout.regions[0].lines[0].x_height = 60.0  # a line that is no measure for the text
+    drawn = [p for p in reflow(layout, 150, margin=0).placements if p.hyphen_added]
+    assert drawn and all(p.dst[2] - p.dst[0] == 10 for p in drawn)
 
 
 def test_every_glyph_is_placed_once_whatever_the_width():

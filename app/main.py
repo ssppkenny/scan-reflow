@@ -109,10 +109,10 @@ def main(page: ft.Page):
         show_page()
 
     def open_path(path: str):
-        from page_segmentation.djvu import DjvuDocument
+        from page_segmentation.documents import open_document
 
         try:
-            doc = DjvuDocument(path)
+            doc = open_document(path)
         except Exception as exc:  # noqa: BLE001 - show any decode error in the UI
             status.value = f"Cannot open {os.path.basename(path)}: {exc}"
             page.update()
@@ -129,8 +129,8 @@ def main(page: ft.Page):
 
     # ---- events
     async def on_open(_e):
-        files = await picker.pick_files(dialog_title="Open a DjVu book",
-                                        allowed_extensions=["djvu", "djv"])
+        files = await picker.pick_files(dialog_title="Open a DjVu or PDF book",
+                                        allowed_extensions=["djvu", "djv", "pdf"])
         if files and files[0].path:
             open_path(files[0].path)
 

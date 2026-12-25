@@ -541,6 +541,13 @@ Next, in this order:
     desktop (Russian and English), next two pages prepared ahead. First timings: start 0.2 s, open a book 4.5 s (5 sample
     pages for the orientation), a title page 3.6 s, a prepared page 0.2 s; about 800 MB of memory. Next: timings of full
     text pages, memory, faster opening, the user's impressions.
+41i. Languages on demand (`page_segmentation/languages.py`): 36 languages, Tesseract's data fetched when one is chosen for
+    a book (checksum), hyphenation rules from pyphen; no Finnish or Turkish rules, no right-to-left or CJK. A page without
+    a printed hyphen gets a drawn one. The app remembers page, language and orientation per book (`books.json`).
+41j. PDF through PDFium (`pdf_native.py`, `documents.py` chooses the reader by the file's content): a scan is drawn in
+    the resolution of its page image, any other page at 300 dpi. Tried on single pages of eight PDFs. Seen there: dark scan
+    borders are kept as pictures and disturb the text beside them, program listings lose their line breaks, two pages
+    on one sheet stay one page.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

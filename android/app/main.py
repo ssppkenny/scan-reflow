@@ -1,8 +1,9 @@
-"""Scan Reflow on the phone, technical trial: open a DjVu book and read it
+"""Scan Reflow on the phone, technical trial: open a DjVu or PDF book and read it
 page by page, reflowed to the screen, with the time each step took."""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -40,20 +41,38 @@ class Reader:
     def __init__(self):
         t = time.perf_counter()
         from page_segmentation.book import BookSession
-        from page_segmentation.djvu_native import NativeDjvuDocument
+        from page_segmentation import languages, tesseract_native
+        from page_segmentation.documents import open_document
 
-        self._session_class, self._document_class = BookSession, NativeDjvuDocument
+        self.languages = languages
+        self.data = os.path.join(DATA, "tessdata")  # downloaded languages are added here
+        tesseract_native.use_data_folder(self.data)
+        self._session_class, self._open_document = BookSession, open_document
         self.detector = BookSession.default_detector()
         self.start_seconds = time.perf_counter() - t
         self.session = None
         self.lock = threading.Lock()
 
-    def open(self, path: str) -> float:
+    def open(self, path: str, known: dict) -> tuple[float, int]:
+        """Open a book; `known`: what the shelf remembers of it. Returns the
+        seconds taken and the book's orientation."""
+        language = self.languages.book_language(known.get("language"))
+        if self.languages.missing(language, self.data):
+            language = self.languages.DEFAULT
         with self.lock:
             t = time.perf_counter()
-            self.session = self._session_class(self._document_class(path), self.detector, cache_pages=8, syllables=True)
-            self.session.quarter_turns
-            return time.perf_counter() - t
+            self.session = self._session_class(self._open_document(path), self.detector, cache_pages=8,
+                                               syllables=True, language=language, quarter_turns=known.get("turns"))
+            turns = self.session.quarter_turns
+            return time.perf_counter() - t, turns
+
+    def set_language(self, code: str, progress) -> None:
+        """Read the book in another language; its data is fetched if needed."""
+        language = self.languages.book_language(code)
+        for part in self.languages.missing(language, self.data):
+            self.languages.fetch(part, self.data, lambda done, name=part.name: progress(name, done))
+        with self.lock:
+            self.session.set_language(language)
 
     def page(self, i: int, columns: float) -> tuple[list[bytes], dict]:
         """PNG strips of page `i`; `columns`: screen width as part of the page width."""
@@ -81,23 +100,38 @@ class Reader:
         return out, times
 
 
-def _place_file() -> str:
-    return os.path.join(os.environ.get("FLET_APP_STORAGE_DATA", HERE), "last_place.txt")
+DATA = os.environ.get("FLET_APP_STORAGE_DATA", HERE)  # kept when the app is updated
 
 
-def remember(path: str, index: int) -> None:
-    with open(_place_file(), "w", encoding="utf-8") as f:
-        f.write(f"{index}\n{path}")
+class Shelf:
+    """What is remembered of the books read: page, language, orientation."""
 
+    def __init__(self, folder: str = DATA):
+        self._file = os.path.join(folder, "books.json")
+        try:
+            with open(self._file, encoding="utf-8") as f:
+                self._all = json.load(f)
+        except (OSError, ValueError):
+            self._all = {"last": "", "books": {}}
 
-def last_place() -> tuple[str, int]:
-    """The book and page read last, ("", 0) if there is none."""
-    try:
-        with open(_place_file(), encoding="utf-8") as f:
-            index, path = f.read().split("\n", 1)
-        return (path, int(index)) if os.path.exists(path) else ("", 0)
-    except (OSError, ValueError):
-        return "", 0
+    @staticmethod
+    def _key(path: str) -> str:
+        """Name and size: a chosen file is copied to a new place each time."""
+        return f"{os.path.basename(path)} {os.path.getsize(path)}"
+
+    def book(self, path: str) -> dict:
+        return self._all["books"].get(self._key(path), {})
+
+    def note(self, path: str, **what) -> None:
+        self._all["last"] = path
+        self._all["books"].setdefault(self._key(path), {}).update(what)
+        with open(self._file + ".new", "w", encoding="utf-8") as f:
+            json.dump(self._all, f, ensure_ascii=False)
+        os.replace(self._file + ".new", self._file)
+
+    def last(self) -> str:
+        path = self._all["last"]
+        return path if path and os.path.exists(path) else ""
 
 
 def log(message: str) -> None:
@@ -118,6 +152,7 @@ def main(page: ft.Page):
     page.theme_mode = ft.ThemeMode.LIGHT
 
     state = {"reader": None, "index": 0, "columns": 0.5, "ticket": 0, "path": ""}
+    shelf = Shelf()
     text = ft.ListView(expand=True, spacing=0, padding=0)
     info = ft.Text("Starting…", size=11, color=ft.Colors.GREY_700)
     label = ft.Text("–", size=16)
@@ -161,7 +196,7 @@ def main(page: ft.Page):
             log(line)
             say(line)
             page.run_task(text.scroll_to, offset=0, duration=0)
-            remember(state["path"], i)
+            shelf.note(state["path"], page=i)
             for k in (i + 1, i + 2):  # the next pages are ready when asked for
                 if k < n and ticket == state["ticket"]:
                     t = time.perf_counter()
@@ -171,21 +206,70 @@ def main(page: ft.Page):
 
         page.run_thread(guarded(work))
 
-    def open_book(path: str, first: int = 0):
+    def open_book(path: str):
         state["path"] = path
         say(f"Opening {os.path.basename(path)}…", True)
 
         def work():
-            seconds = state["reader"].open(path)
+            known = shelf.book(path)
+            try:
+                seconds, turns = state["reader"].open(path, known)
+            except ValueError as exc:  # another kind of file, a password
+                log(f"not opened: {exc}")
+                say(f"This book cannot be opened: {exc}")
+                return
+            shelf.note(path, turns=turns)
             log(f"opened {os.path.basename(path)} in {seconds:.2f} s")
-            show(first)
+            show(known.get("page", 0))
 
         page.run_thread(guarded(work))
 
     async def on_open(_e):
-        files = await picker.pick_files(dialog_title="Open a DjVu book")
+        files = await picker.pick_files(dialog_title="Open a DjVu or PDF book")
         if files and files[0].path:
             open_book(files[0].path)
+
+    def on_language(_e):
+        reader = state["reader"]
+        if reader is None or reader.session is None:
+            say("Open a book first, then choose its language.")
+            return
+        names, now = reader.languages, reader.session.language.code
+
+        def choose(code: str):
+            page.pop_dialog()
+            path = state["path"]
+
+            def work():
+                def progress(name, done):
+                    percent = int(done * 100)
+                    if percent != state.get("percent"):
+                        state["percent"] = percent
+                        say(f"Downloading {name}: {percent} %", True)
+
+                try:
+                    reader.set_language(code, progress)
+                except OSError as exc:
+                    log(f"language {code}: {exc}")
+                    say("The language could not be downloaded. Is the phone online?")
+                    return
+                log(f"language {code}")
+                shelf.note(path, language=code)
+                show(state["index"])
+
+            page.run_thread(guarded(work))
+
+        def tile(code: str, name: str, note: str):
+            return ft.ListTile(title=name, subtitle=note, dense=True, on_click=lambda _e: choose(code),
+                               trailing=ft.Icon(ft.Icons.CHECK) if code == now else None)
+
+        others = sorted((x for x in names.LANGUAGES.values() if x.code not in names.BUNDLED), key=lambda x: x.name)
+        tiles = [tile(names.DEFAULT.code, "Русский + English", "in the app")]
+        for x in others:
+            here = not names.missing(names.book_language(x.code), reader.data)
+            tiles.append(tile(x.code, x.name, "downloaded" if here else f"download, {x.size / 1e6:.1f} MB"))
+        page.show_dialog(ft.AlertDialog(title="Language of this book", content=ft.Container(
+            width=320, height=480, content=ft.ListView(tiles, spacing=0))))
 
     def zoom(factor: float):
         state["columns"] = min(1.0, max(0.25, state["columns"] / factor))
@@ -196,6 +280,7 @@ def main(page: ft.Page):
         ft.Row([busy, ft.Container(info, expand=True)], height=30),
         ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
             ft.IconButton(ft.Icons.FOLDER_OPEN, on_click=on_open),
+            ft.IconButton(ft.Icons.TRANSLATE, on_click=on_language),
             ft.IconButton(ft.Icons.TEXT_DECREASE, on_click=lambda _e: zoom(1 / 1.15)),
             ft.IconButton(ft.Icons.TEXT_INCREASE, on_click=lambda _e: zoom(1.15)),
             label,
@@ -208,14 +293,12 @@ def main(page: ft.Page):
         reader = state["reader"] = Reader()
         log(f"started in {reader.start_seconds:.2f} s, layout model: {reader.detector is not None}")
         books = sorted(os.path.join(d, f) for d in BOOKS if d and os.path.isdir(d)
-                       for f in os.listdir(d) if f.lower().endswith((".djvu", ".djv")))
-        path, first = last_place()
+                       for f in os.listdir(d) if f.lower().endswith((".djvu", ".djv", ".pdf")))
+        path = shelf.last() or (books[0] if books else "")
         if path:
-            open_book(path, first)
-        elif books:
-            open_book(books[0])
+            open_book(path)
         else:
-            say("Open a DjVu book with the folder button.")
+            say("Open a DjVu or PDF book with the folder button.")
 
     page.run_thread(guarded(start))
 
