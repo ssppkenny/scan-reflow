@@ -1803,6 +1803,48 @@ def test_a_line_of_limits_goes_to_the_line_of_its_signs():
     assert moved((295, 126, 307, 146), (309, 126, 325, 146), (328, 126, 345, 146), sign=lim) == (0, 3)
 
 
+def test_letters_of_a_larger_font_are_no_drawing():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _larger_letters
+    import inspect
+
+    fields = {k: 0.0 for k in inspect.signature(PageMetrics).parameters}
+    fields.update(char_lo=12.0, char_h=14.0, char_hi=26.0, letter_gap=5.0, word_gap_hi=60.0, pitch=26.0)
+    pm = PageMetrics(**fields)
+    # "390" (30 high), and a lone shape of that size
+    boxes = np.array([(100, 0, 119, 30), (122, 0, 141, 30), (144, 0, 165, 30), (600, 0, 620, 30)])
+    assert _larger_letters(np.full(4, -1), boxes, pm).tolist() == [True, True, True, False]
+
+
+def test_wide_gaps_part_the_words_of_a_letter_spaced_line():
+    from page_segmentation.textlayout import Glyph, _join_letter_spaced
+
+    gaps = [10.0, 12.0, 12.0, 12.0, 35.0, 11.0, 12.0, 12.0, 12.0]
+    x, words = 0.0, []
+    for g in [0.0] + gaps:
+        x += g
+        words.append([Glyph((int(x), 0, int(x) + 16, 18), [len(words)])])
+        x += 16
+    assert [len(w) for w in _join_letter_spaced(words, gaps, 0.24, 17.0)] == [5, 5]
+
+
+def test_dots_to_a_page_number_make_a_contents_line():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _dotted_lines
+
+    def line(y, dots, end, width=16):
+        gl = [Glyph((20 * k, y, 20 * k + 16, y + 18), []) for k in range(5)]
+        gl += [Glyph((120 + 30 * k, y + 15, 123 + 30 * k, y + 18), []) for k in range(dots)]
+        gl += [Glyph((end - 20 * k - 16, y, end - 20 * k, y + 18), []) for k in (2, 1, 0)]
+        return Line((0, y, end, y + 18), (0.0, y + 18.0), 14.0, [Word((0, y, end, y + 18), gl)])
+
+    titles, formula = [line(100 * k, 12, 600) for k in range(3)], line(400, 5, 400)
+    text = [line(500 + 30 * k, 0, 540) for k in range(6)]
+    page = lambda lines: [RegionLayout((0, 0, 600, 900), "text", 1.0, True, lines, 30.0)]
+    assert _dotted_lines(page(titles + [formula] + text)) == {id(ln) for ln in titles}
+    # full lines of text that end where the numbers do: dots inside prose
+    assert _dotted_lines(page(titles + [line(500 + 30 * k, 0, 600) for k in range(6)])) == set()
+
+
 def test_right_aligned_numbers_start_the_entries_of_a_list():
     from page_segmentation.reflow import _flow
     from page_segmentation.textlayout import Line, PageLayout, RegionLayout, Word

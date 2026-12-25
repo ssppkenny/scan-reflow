@@ -490,6 +490,11 @@ Next, in this order:
     letters instead of taking them for margin dirt; right-aligned numbers start list entries (`_hangs`). Worse:
     archimedes 249 (a blot in a line), littlewood 35. Left: functions 26 (matrix in a line), kolmogorov 7 (contents).
     Next: first run of archimedes1 on this commit, score reported before any change.
+40x. (done 2026-12-25) After the first run of archimedes1 (lost ink 31 per 100 pages, now 15): section numbers with
+    their full stop and faint ones printed in pieces, centred headings of widely spaced letters (`_spaced_rows`),
+    letters of a font larger than the page's are no drawing (`_larger_letters`), lines with a row of dots are contents
+    entries (`_dotted_lines`), also with page numbers outside the column (`_after_dots`). Left: letters touching the
+    line below ("p" in archimedes1 394), spaces in "Глава четырнадцатая" (395), heading on 157, order on 110.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

@@ -778,6 +778,72 @@ def _grow_along_rows(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
     return owner
 
 
+def _larger_letters(owner, boxes, pm: PageMetrics) -> np.ndarray:
+    """Which free components are letters of a larger font than the page's.
+
+    Where most of a page is set small (a contents page with descriptions),
+    the capitals of its titles and the digits of its page number are taller
+    than the tallest letter measured. They stand in a row of letters: at
+    least two others within a word gap of the next, on the same foot and
+    between half and twice as tall.
+    """
+    h, w = boxes[:, 3] - boxes[:, 1], boxes[:, 2] - boxes[:, 0]
+    out = np.zeros(len(boxes), dtype=bool)
+    free = owner < 0
+    for i in np.nonzero(free & (h > pm.char_hi) & (h <= 2 * pm.char_hi) & (w <= 2 * h))[0]:
+        like = np.nonzero(free & (2 * h >= h[i]) & (h <= 2 * h[i]) & (w <= 2 * h)
+                          & (np.abs(boxes[:, 3] - boxes[i, 3]) <= h[i] / 4))[0]
+        like = like[np.argsort(boxes[like, 0])]
+        at = int(np.nonzero(like == i)[0][0])
+        gaps = boxes[like[1:], 0] - boxes[like[:-1], 2]
+        near = (gaps <= pm.word_gap_hi) & (gaps >= -pm.letter_gap)
+        a = b = at
+        while a > 0 and near[a - 1]:
+            a -= 1
+        while b < len(like) - 1 and near[b]:
+            b += 1
+        out[i] = b - a >= 2
+    return out
+
+
+def _spaced_rows(blobs: list[list[int]], boxes, letter, extent, pm: PageMetrics) -> list[list[int]]:
+    """Join lone letters that together make one centred row (a heading set
+    with wide spaces, "Г л а в а"): more than three pieces on one foot, evenly
+    centred in the column, no gap over three times the typical one."""
+    if extent is None:
+        return blobs
+    lone = [k for k, g in enumerate(blobs) if 1 <= sum(bool(letter[c]) for c in g) <= 3]
+    box = {k: _union(boxes[[c for c in blobs[k] if letter[c]]]) for k in lone}
+    gone, joined = set(), []
+    for k in lone:
+        if k in gone:
+            continue
+        row = sorted((j for j in lone if j not in gone and _same_row(box[j], box[k])
+                      and extent[0] <= box[j][0] and box[j][2] <= extent[1]
+                      and abs(box[j][3] - box[k][3]) <= pm.char_h / 2), key=lambda j: box[j][0])
+        if len(row) <= 3:
+            continue
+        gaps = [box[b][0] - box[a][2] for a, b in zip(row, row[1:])]
+        middle = (box[row[0]][0] + box[row[-1]][2] - extent[0] - extent[1]) / 2.0
+        if max(gaps) > 3 * float(np.median(gaps)) or abs(middle) > pm.word_gap_hi:
+            continue
+        gone.update(row)
+        joined.append([c for j in row for c in blobs[j]])
+    return [g for k, g in enumerate(blobs) if k not in gone] + joined
+
+
+def _after_dots(box, boxes, letters, pm: PageMetrics) -> bool:
+    """Is `box` a page number at the end of a row of dots (set outside the
+    text column)? Six marks at even steps lead to it, nothing between."""
+    foot = float(np.median(boxes[letters, 3]))
+    row = boxes[(boxes[:, 2] <= box[0]) & (np.abs(boxes[:, 3] - foot) <= pm.char_h / 2)]
+    row = row[np.argsort(row[:, 2])][-6:]
+    if len(row) < 6 or (np.maximum(row[:, 2] - row[:, 0], row[:, 3] - row[:, 1]) >= pm.char_lo).any():
+        return False
+    steps = np.diff(row[:, 2])
+    return bool(steps.max() <= 2 * np.median(steps))
+
+
 def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=None,
                          pictures=(), formulas=()):
     """Text regions for text the detector did not cover (a missed
@@ -793,7 +859,9 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
     Returns ``(regions, members)``.
     """
     hs = boxes[:, 3] - boxes[:, 1]
-    cand = np.nonzero((owner < 0) & (hs <= pm.char_hi))[0]
+    larger = _larger_letters(owner, boxes, pm)
+    letter = pm.is_char(hs) | larger
+    cand = np.nonzero((owner < 0) & ((hs <= pm.char_hi) | larger))[0]
     if len(cand) == 0:
         return [], []
     mask = np.isin(ink_labels, cand + 1)
@@ -806,18 +874,26 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
         groups.setdefault(b, []).append(c)
     text_owned = boxes[owner >= 0]
     regions, members = [], []
-    for comps in groups.values():
+    for comps in _spaced_rows(list(groups.values()), boxes, letter, text_extent, pm):
         ids = np.array(sorted(comps))
-        if not pm.is_char(hs[ids]).any():
-            continue  # specks and dots with no letter: noise
-        letters = ids[pm.is_char(hs[ids])]
+        letters = ids[letter[ids]]
+        if not len(letters):
+            # specks and dots with no letter are noise, but a faint digit can
+            # be printed in pieces that together have the size of a letter
+            size = hs[ids] >= pm.char_lo / 2
+            b = _union(boxes[ids[size]]) if size.sum() > 1 else (0, 0, 0, 0)
+            if not (pm.is_char(np.array([b[3] - b[1]])).all() and b[2] - b[0] <= b[3] - b[1]):
+                continue
+            letters = ids[size]
         in_text_row = any(_same_row(boxes[c], t) for c in letters for t in text_owned)
         has_word = any(_same_row(boxes[a], boxes[b]) for k, a in enumerate(letters)
                        for b in letters[k + 1:])
         box = _union(boxes[ids])
         # a digit printed in pieces: the pieces lie in the box of its letters
         lb = _union(boxes[letters])
-        whole = bool(((boxes[ids, 0] >= lb[0] - pm.letter_gap) & (boxes[ids, 2] <= lb[2] + pm.letter_gap)
+        # (and its full stop, which stands within a letter's height of it)
+        side = max(pm.char_h, pm.letter_gap)
+        whole = bool(((boxes[ids, 0] >= lb[0] - side) & (boxes[ids, 2] <= lb[2] + side)
                       & (boxes[ids, 1] >= lb[1] - pm.letter_gap) & (boxes[ids, 3] <= lb[3] + pm.letter_gap)).all())
         centred = (text_extent is not None and whole
                    and text_extent[0] <= box[0] and box[2] <= text_extent[1]
@@ -825,7 +901,8 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
         joins = (text_extent is not None and whole and abs(box[0] - text_extent[0]) <= pm.char_h and pm.pitch > 0
                  and any(-pm.char_h <= box[1] - f[3] <= 2 * pm.pitch and f[0] > box[2] for f in formulas)
                  and any(-pm.char_h <= f[1] - box[3] <= 2 * pm.pitch and f[0] > box[2] for f in formulas))
-        if not (in_text_row or has_word or centred or joins):
+        led = text_extent is not None and box[0] >= text_extent[1] and _after_dots(box, boxes, letters, pm)
+        if not (in_text_row or has_word or centred or joins or led):
             # a lone mark is text only in a row of text (the short word "с"
             # between two detector boxes) or centred in the text column (a
             # section number); alone in a margin or corner, a group needs
@@ -838,8 +915,12 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
             # text the detector missed lies among the text it found, not in
             # the margins (where scan borders and shadows are)
             cx = (box[0] + box[2]) / 2
-            if not text_extent[0] <= cx <= text_extent[1]:
-                continue
+            beside = has_word and len(text_owned) and any(
+                (np.maximum(text_owned[:, 0] - boxes[c, 2], boxes[c, 0] - text_owned[:, 2])[
+                    (np.abs(text_owned[:, 3] - boxes[c, 3]) <= pm.char_h / 4)
+                    & (text_owned[:, 3] - text_owned[:, 1] >= pm.char_lo)] <= pm.char_h / 2).any() for c in letters)
+            if not text_extent[0] <= cx <= text_extent[1] and not (beside or led):
+                continue  # (the rest of a number whose first digit was found is no margin)
         regions.append(Region(box, "text", 0.0))
         members.append(ids)
     return regions, members
@@ -2439,7 +2520,7 @@ def _recover_missed_pictures(regions, owner, boxes, pm: PageMetrics, extent, siz
     # taller than any letter, or a long thin stroke; touching letters (a
     # word set solid) are wide but letter-high
     tall_or_thin = (h > pm.char_hi) | ((h < pm.char_lo) & (w > pm.char_hi))
-    seed = (free & tall_or_thin & (np.maximum(w, h) > pm.char_hi)
+    seed = (free & tall_or_thin & ~_larger_letters(owner, boxes, pm) & (np.maximum(w, h) > pm.char_hi)
             & (boxes[:, 0] > 0) & (boxes[:, 1] > 0) & (boxes[:, 2] < W) & (boxes[:, 3] < H)
             & (cx >= extent[0]) & (cx <= extent[1]))
     # a thin stroke set in a text row (a dash beside a word, closer to a
@@ -2794,8 +2875,12 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
     if np.isfinite(t):
         space = float(np.median(g[np.log(g) > t]))
         small = (np.log(g) <= t) & (g < fence * space)
-    if not small.any():
-        small[:] = all(len(w) == 1 for w in words)
+    if not small.any() and all(len(w) == 1 for w in words):
+        # nothing but single letters: one word, or several where some gaps are
+        # over twice as wide as the others ("Г л а в а   п я т а я")
+        low = np.log(g) <= t if np.isfinite(t) else np.ones(len(g), dtype=bool)
+        parted = low.any() and not low.all() and np.median(g[~low]) > 2 * np.median(g[low])
+        small[:] = low if parted else True
     join = [False] * len(gaps)
     if x_height > 0:
         def size(glyphs):
@@ -2972,6 +3057,23 @@ def _furniture_to_text(out: list, height: int) -> None:
         return RegionLayout(_union([ln.box for ln in lines]), "text", r.score, True, lines, r.line_pitch)
 
     more = []
+    # a row of dots leads to a page number: a contents line, no running head
+    dotted = _dotted_lines(out)
+    if len(dotted) > 2:
+        rows = [ln.box for r in out for ln in r.lines if id(ln) in dotted]
+        for k, r in enumerate(out):
+            if not r.is_text or not r.lines:
+                continue
+            if any(id(ln) in dotted for ln in r.lines):
+                out[k] = RegionLayout(r.box, "content", r.score, True, r.lines, r.line_pitch)
+                continue
+            # (its page number may have come to the block below)
+            ends = [ln for ln in r.lines if any(_same_row(ln.box, b) and ln.box[0] >= b[2] for b in rows)]
+            rest = [ln for ln in r.lines if not any(ln is e for e in ends)]
+            if ends:
+                out[k] = RegionLayout(_union([ln.box for ln in ends]), "content", r.score, True, ends, r.line_pitch)
+                if rest:
+                    more.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
     for k, r in enumerate(out):
         if not (r.is_text and r.kind in FURNITURE_KINDS):
             continue
@@ -3046,6 +3148,8 @@ def _text_to_furniture(out: list) -> None:
                 return True
         return False
 
+    if first is not None and any(out[k].kind == "content" and _same_row(out[k].lines[0].box, first) for k in text):
+        first = None  # a contents line ends with a page number too
     if first is not None:
         row = [k for k in text if _same_row(out[k].lines[0].box, first)]
         ends = sorted(row + pieces, key=lambda k: out[k].box[0])
@@ -3073,6 +3177,14 @@ def _text_to_furniture(out: list) -> None:
     if last is not None:
         row = [k for k in text if _same_row(out[k].lines[-1].box, last)]
         r = out[row[0]] if len(row) == 1 else None
+        if r is not None and r.kind == "content" and len(r.lines) > 1:
+            # below the entries, away from the column of their page numbers
+            foot, rest = r.lines[-1], r.lines[:-1]
+            if r.box[2] - foot.box[2] > foot.box[2] - foot.box[0] and _is_page_number(
+                    [g for w in foot.words for g in w.glyphs], x_height):
+                out[row[0]] = furniture(r, [foot], "number")
+                out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
+                return
         if r is not None and r.kind == "text" and len(r.lines) == 1 and len(r.lines[0].words) == 1 \
                 and _is_page_number(r.lines[0].words[0].glyphs, x_height):
             out[row[0]] = furniture(r, r.lines, "number")
@@ -3871,7 +3983,33 @@ def _leaders(glyphs: list[Glyph], size: float) -> np.ndarray:
     return out
 
 
-def _contents_entries(out: list[RegionLayout]) -> None:
+def _dotted_lines(out: list[RegionLayout]) -> set[int]:
+    """The lines (their ids) with a row of dots that leads to a page number."""
+    lines = [ln for r in out if r.is_text for ln in r.lines]
+    if not lines:
+        return set()
+    xh = float(np.median([ln.x_height for ln in lines]))
+    out = set()
+    for ln in lines:
+        gl = [g for w in ln.words for g in w.glyphs]
+        size = np.array([max(g.box[2] - g.box[0], g.box[3] - g.box[1]) for g in gl])
+        split = xh / 2 + 1  # half a letter, measured in whole pixels
+        dots = np.nonzero(_leaders(gl, split))[0]
+        # more marks than an ellipsis between two commas ("x1, ..., xn"), and
+        # nothing but the page number after them
+        if len(dots) > 5 and (size[dots[-1] + 1:] >= split).sum() <= 4:
+            out.add(id(ln))
+    if out:
+        # page numbers stand in a column of their own: where more full lines
+        # of text end there too, the dots are part of the text
+        rows = [ln.box for ln in lines if id(ln) in out]
+        column = max(ln.box[2] for ln in lines if any(ln.box[0] >= b[0] and _same_row(ln.box, b) for b in rows))
+        if sum(abs(ln.box[2] - column) <= xh for ln in lines if id(ln) not in out) > len(out):
+            return set()
+    return out
+
+
+def _contents_entries(out: list[RegionLayout], spaced_fence: float = float("inf")) -> None:
     """Make every entry of a table of contents a region of its own.
 
     The detector finds the contents ("content") but often as columns: the
@@ -3905,7 +4043,9 @@ def _contents_entries(out: list[RegionLayout]) -> None:
         if rows:
             y0, y1 = min(q.box[1] for q in rows[-1]), max(q.box[3] for q in rows[-1])
             shared = min(y1, ln.box[3]) - max(y0, ln.box[1])
-            if 2 * shared > min(y1 - y0, ln.box[3] - ln.box[1]):
+            # (lines one below the other can overlap where their letters touch)
+            over = any(min(q.box[2], ln.box[2]) - max(q.box[0], ln.box[0]) > xh for q in rows[-1])
+            if 2 * shared > min(y1 - y0, ln.box[3] - ln.box[1]) and not over:
                 rows[-1].append(ln)
                 continue
         rows.append([ln])
@@ -3925,8 +4065,8 @@ def _contents_entries(out: list[RegionLayout]) -> None:
                 else:
                     cur.append(g)
             runs.append(cur)
-            whole = bool(cur) and bool(lead.any())
             dotted |= bool(lead.any())
+            whole = bool(cur) and dotted
         runs = [r for r in runs if r]
         if not runs:
             continue
@@ -3949,35 +4089,50 @@ def _contents_entries(out: list[RegionLayout]) -> None:
     made: list[Line] = []
     for base, height, runs, whole, _dotted in pieces:
         words = []
+        k = 1
+        while k < len(runs):  # a page number found in two pieces
+            if runs[k][0].box[0] - max(g.box[2] for g in runs[k - 1]) <= thr * xh:
+                runs[k - 1:k + 1] = [runs[k - 1] + runs[k]]
+            else:
+                k += 1
         for r in runs:
             if whole and r is runs[-1]:
                 words.append(r)
                 continue
-            cur = [r[0]]
+            cur, own, between = [r[0]], [], []
             for g, gap in zip(r[1:], _clear_gaps(np.array([g.box for g in r]))):
                 if gap > thr * xh:
-                    words.append(cur)
+                    own.append(cur)
+                    between.append(float(gap))
                     cur = []
                 cur.append(g)
-            words.append(cur)
+            words.extend(_join_letter_spaced(own + [cur], between, spaced_fence, height))
         wl = [Word(_union([g.box for g in w]), w) for w in words]
         made.append(Line(_union([w.box for w in wl]), base, height, wl))
 
     # the column of page numbers: where the rows with dots end most (there
     # may be more rows of descriptions than of titles), without dots all rows
-    led = [ln for ln, piece in zip(made, pieces) if piece[-1]] or made
+    led = [ln for ln, piece in zip(made, pieces) if piece[4]] or made
     ends = np.array([ln.box[2] for ln in led], dtype=np.float64)
     column = max(ends, key=lambda e: ((np.abs(ends - e) <= xh).sum(), e))
     pitch = float(np.median([r.line_pitch for r in parts]))
     entries: list[list[Line]] = [[]]
-    for ln in made:
+    others = [(r.box[1] + r.box[3]) / 2 for r in out if r.is_text and r.lines and not any(r is q for q in parts)]
+    starts = [ln.box[0] for ln in led]
+    for ln, piece in zip(made, pieces):
         # a row set further left than the one before is a new title (the
-        # description of the last one has no page number at its end)
-        if entries[-1] and entries[-1][-1].box[0] - ln.box[0] > xh:
-            entries.append([])
+        # description of the last one has no page number at its end), if
+        # titles start there; so is a row below another region (a heading)
+        if entries[-1]:
+            above = entries[-1][-1].box
+            title = ln.box[0] <= min(starts) + xh or any(abs(x - ln.box[0]) <= xh for x in starts)
+            if (above[0] - ln.box[0] > xh and title) or any(
+                    above[1] + above[3] < 2 * y < ln.box[1] + ln.box[3] for y in others):
+                entries.append([])
         entries[-1].append(ln)
         if abs(ln.box[2] - column) <= xh:
-            ln.words[-1].flush_right = len(ln.words) > 1
+            # (dots with no number after them: the last word is the title's)
+            ln.words[-1].flush_right = len(ln.words) > 1 and (piece[3] or not piece[4])
             entries.append([])
     at = next(i for i, r in enumerate(out) if any(r is q for q in parts))
     new = [RegionLayout(_union([ln.box for ln in e]), "content", parts[0].score, True, e, pitch)
@@ -4375,7 +4530,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _infer_display_lines(out, pm)
     _split_verse_runs(out, pm)
     _unite_blocks(out, pm)
-    _contents_entries(out)
+    _contents_entries(out, spaced_fence)
     _part_touching_hyphens(out, labels)
     if any(r.kind == "formula" for r in out):
         from page_segmentation.formulas import formula_rows
