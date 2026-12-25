@@ -1803,6 +1803,38 @@ def test_a_line_of_limits_goes_to_the_line_of_its_signs():
     assert moved((295, 126, 307, 146), (309, 126, 325, 146), (328, 126, 345, 146), sign=lim) == (0, 3)
 
 
+def test_letters_of_two_lines_that_touch_are_parted():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _touching_lines
+
+    def page(top):
+        """Two lines, 40 apart; the piece at x = 100 reaches from `top` into both."""
+        labels, lines, n = np.zeros((120, 260), np.int32), [], 0
+        for y in (20, 60):
+            words = []
+            for x in range(10, 250, 30):
+                if x == 100:
+                    continue
+                n += 1
+                labels[y:y + 20, x:x + 16] = n
+                words.append(Word((x, y, x + 16, y + 20), [Glyph((x, y, x + 16, y + 20), [n - 1])]))
+            lines.append((y, words))
+        n += 1
+        labels[top:40, 100:116] = labels[60:80, 100:116] = n
+        labels[40:60, 106:109] = n  # the tail
+        lines[1][1].append(Word((100, top, 116, 80), [Glyph((100, top, 116, 80), [n - 1])]))
+        ls = [Line((10, y, 236, y + 20), (0.0, y + 20.0), 20.0, w) for y, w in lines]
+        return [RegionLayout((10, 20, 236, 80), "text", 1.0, True, ls, 40.0)], labels, n
+
+    out, labels, n = page(20)
+    (c, y), = _touching_lines(out, labels)
+    assert c == n - 1 and 40 <= y <= 60
+    # a sign taller than letters (an integral) stays whole
+    out, labels, n = page(-1 + 1)
+    out[0].lines[0] = Line((10, 20, 236, 40), (0.0, 40.0), 14.0, out[0].lines[0].words)
+    out[0].lines[1] = Line((10, 60, 236, 80), (0.0, 80.0), 14.0, out[0].lines[1].words)
+    assert _touching_lines(out, labels) == []
+
+
 def test_letters_of_a_larger_font_are_no_drawing():
     from page_segmentation.metrics import PageMetrics
     from page_segmentation.textlayout import _larger_letters

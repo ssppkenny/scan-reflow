@@ -495,6 +495,9 @@ Next, in this order:
     letters of a font larger than the page's are no drawing (`_larger_letters`), lines with a row of dots are contents
     entries (`_dotted_lines`), also with page numbers outside the column (`_after_dots`). Left: letters touching the
     line below ("p" in archimedes1 394), spaces in "Глава четырнадцатая" (395), heading on 157, order on 110.
+40y. (done 2026-12-25) Letters of two lines that touch (the tail of a "p" on the letter below) are parted at the
+    thinnest row (`_touching_lines`), then the page is read again: 33 places in seven books, 27 in kolmogorov. No check
+    sees this mistake (a stray letter is shown, so not lost); found by looking at pages.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

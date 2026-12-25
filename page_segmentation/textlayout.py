@@ -4258,14 +4258,79 @@ def _repeated_signs(out: list[RegionLayout], labels: np.ndarray) -> None:
         ln.words[0].repeated = nb
 
 
+def _touching_lines(out: list[RegionLayout], labels: np.ndarray) -> list[tuple[int, int]]:
+    """Ink pieces made of two letters, one of each of two neighbouring lines
+    (the tail of a "p" on the letter below): (component, row to cut at).
+
+    The piece covers the letter bodies of both lines, stands beside other
+    letters in both, and is thin between them: a stroke, no wider than half
+    a letter, at the thinnest row between the upper line's baseline and the
+    lower line's letters. Brackets over two lines are one sign.
+    """
+    from page_segmentation.formulas import _bracket
+
+    lines = [ln for r in out if r.is_text for ln in r.lines]
+    pitches = [r.line_pitch for r in out if r.is_text for ln in r.lines]
+    boxes = np.array([ln.box for ln in lines]).reshape(-1, 4)
+    glyphs = [np.array([g.box for w in ln.words for g in w.glyphs]) for ln in lines]
+    cuts = []
+    for k, ln in enumerate(lines):
+        xh = ln.x_height
+        for w in ln.words:
+            for g in w.glyphs:
+                x0, y0, x1, y1 = (int(v) for v in g.box)
+                if y1 - y0 < 2 * xh or x1 - x0 > 3 * xh:
+                    continue
+                cx = (x0 + x1) / 2
+                near = np.nonzero((boxes[:, 1] < y1) & (boxes[:, 3] > y0)
+                                  & (boxes[:, 0] <= x1 + 2 * xh) & (boxes[:, 2] >= x0 - 2 * xh))[0]
+                for j in near:
+                    other = lines[j]
+                    if j == k or not xh / 1.5 <= other.x_height <= 1.5 * xh:
+                        continue
+                    up, low = sorted((ln, other), key=lambda q: q.baseline_at(cx))
+                    foot, top = up.baseline_at(cx), low.baseline_at(cx) - low.x_height
+                    # both letter bodies lie in the piece
+                    if not (foot < top and y0 <= foot - 0.8 * up.x_height and y1 >= top + 0.8 * low.x_height):
+                        continue
+                    # it is no taller than letters are (an integral), and the
+                    # lines are a line spacing apart (a limit is nearer)
+                    if y0 < foot - 2 * up.x_height or abs(
+                            low.baseline_at(cx) - foot - pitches[k]) > pitches[k] / 4:
+                        continue
+
+                    def beside(line):
+                        b = glyphs[line]
+                        tall = (b[:, 3] - b[:, 1] >= lines[line].x_height / 1.5) & (b[:, 3] - b[:, 1] < 2 * xh)
+                        gap = np.maximum(b[:, 0] - x1, x0 - b[:, 2])
+                        return bool((tall & (gap <= 1.5 * xh)).any())
+
+                    if not (beside(k) and beside(j)):
+                        continue
+                    for c in g.components:
+                        crop = labels[y0:y1, x0:x1] == c + 1
+                        if crop.any(axis=1).sum() < y1 - y0 - xh / 2 or _bracket(crop, xh):
+                            continue
+                        rows = np.arange(int(np.ceil(foot)), int(top) + 1)
+                        ink = crop[rows - y0].sum(axis=1)
+                        if ink.min() > xh / 2:
+                            continue
+                        # the thinnest rows: cut in their middle
+                        thin = rows[ink == ink.min()]
+                        cuts.append((c, int(thin[len(thin) // 2])))
+                    break
+    return cuts
+
+
 def analyze_page(gray: np.ndarray, regions: list[Region],
-                 second_pass: bool = False) -> tuple[PageLayout, np.ndarray]:
+                 second_pass: bool = False, cut: bool = False) -> tuple[PageLayout, np.ndarray]:
     """Build the :class:`PageLayout` of a (straightened) page.
 
     Returns ``(layout, labels)``; ``labels`` is the ``int32`` connected-
     component label map of the page ink (0 = background, component id
     ``c`` has label ``c + 1``). When drawings turn up in the text regions
-    the page is analysed once more with them as pictures (`second_pass`).
+    the page is analysed once more with them as pictures (`second_pass`),
+    and so it is after letters of two lines that touch were parted (`cut`).
     """
     found = list(regions)
     if gray.ndim != 2 or gray.dtype != np.uint8:
@@ -4424,7 +4489,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     if not second_pass:
         missed = _missed_drawings(dropped, boxes, labels, pm)
         if missed:
-            return analyze_page(gray, found + missed, second_pass=True)
+            return analyze_page(gray, found + missed, second_pass=True, cut=cut)
     _rescue_marks(built, owner, boxes, hs, pm)
     limits = _limit_lines(built, boxes, hs, pm)
     _attach_brackets(built, regions, owner, boxes, hs, labels, pm)
@@ -4519,6 +4584,13 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         pitch = float(np.median(np.diff(bl))) if len(bl) >= 2 else geo.pitch
         out.append(RegionLayout(rbox, r.kind, r.score, True, lines, pitch))
 
+    if not cut:  # once: letters of two lines that touch are parted, then the page is read again
+        touching = _touching_lines(out, labels)
+        if touching:
+            gray = gray.copy()
+            for c, y in touching:
+                gray[y][labels[y] == c + 1] = 255
+            return analyze_page(gray, found, cut=True)
     _furniture_to_text(out, h)
     _text_to_furniture(out)
     _text_to_footnotes(out)
