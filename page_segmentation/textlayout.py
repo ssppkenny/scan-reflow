@@ -848,6 +848,50 @@ def _split_merged_blob(comps: list[int], boxes: np.ndarray, rows: np.ndarray,
     return [p for p in parts if p]
 
 
+def _split_bands(comps: list[int], boxes: np.ndarray, rm: PageMetrics) -> list[list[int]]:
+    """Split a row that holds two printed lines (a tail touching the line
+    below), whatever its height.
+
+    The letters of one line share a band of heights; those of two lines
+    leave a height between that few of them cross. A line is a quarter of
+    its neighbour's letters or more, or starts at the row's left edge (the
+    short last line of a paragraph): limits and indices do neither. Letters
+    over or under a fraction bar do not count.
+    """
+    b = boxes[comps]
+    w, h = b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]
+    bars = b[(w > h) & (h < rm.char_lo)]
+    letters = b[h >= rm.char_lo]
+    if len(bars) and len(letters):
+        cx = (letters[:, 0] + letters[:, 2])[:, None] / 2
+        gap = np.maximum(bars[None, :, 1] - letters[:, None, 3], letters[:, None, 1] - bars[None, :, 3])
+        letters = letters[~((cx >= bars[:, 0]) & (cx <= bars[:, 2]) & (gap >= 0) & (gap <= rm.char_h)).any(axis=1)]
+    if len(letters) < 6:
+        return [comps]
+    top = int(letters[:, 1].min())
+    cover = np.zeros(int(letters[:, 3].max()) - top + 1, dtype=int)
+    np.add.at(cover, letters[:, 1] - top, 1)
+    np.add.at(cover, letters[:, 3] - top, -1)
+    cover = np.cumsum(cover)[:-1]
+    above, below = np.maximum.accumulate(cover), np.maximum.accumulate(cover[::-1])[::-1]
+    depth = np.minimum(above, below) - cover
+    v = int(np.argmax(depth))
+    few, many = sorted((int(above[v]), int(below[v])))
+    if few < 3 or 2 * cover[v] > few:
+        return [comps]
+    lowest = np.nonzero(depth == depth[v])[0]
+    cut = top + float(np.median(lowest))
+    cy = (letters[:, 1] + letters[:, 3]) / 2
+    smaller = letters[cy < cut] if above[v] < below[v] else letters[cy >= cut]
+    if 4 * few < many and (len(smaller) == 0 or smaller[:, 0].min() - letters[:, 0].min() > rm.char_h):
+        return [comps]
+    upper = (b[:, 1] + b[:, 3]) / 2 < cut
+    parts = [[c for c, u in zip(comps, upper) if u], [c for c, u in zip(comps, upper) if not u]]
+    if not all(parts):
+        return [comps]
+    return [q for p in parts for q in _split_bands(p, boxes, rm)]
+
+
 def _same_row(a, b) -> bool:
     return min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1])
 
@@ -1054,8 +1098,8 @@ def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarra
        sized component are line pieces, the others are marks.
     2. Pieces in the same row are one line (a region is one column, so
        even very wide justified gaps do not separate lines).
-    3. A line taller than one line height plus half a pitch holds several
-       touching lines: split at profile valleys.
+    3. A row with two bands of letters, or one taller than a line height plus
+       half a pitch, holds several touching lines: split.
     4. Rows closer than half a pitch cannot be separate lines: they are
        fraction parts, sub- or superscripts of the nearer full line.
     5. Marks join the nearest line within the accent limit. Farther
@@ -1091,6 +1135,7 @@ def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarra
     for i, b in enumerate(pieces):
         rows.setdefault(uf.find(i), []).append(b)
     lines = [[c for b in g for c in members[b]] for g in rows.values()]
+    lines = [q for l in lines for q in _split_bands(l, boxes, rm)]
 
     def lbox(comps):
         return _union(boxes[comps])
@@ -1161,6 +1206,8 @@ def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarra
                 a, b = lines[i], lines[i + 1]
                 if centre(b) - centre(a) < geo.pitch / 2:
                     ba, bb2 = lbox(a), lbox(b)
+                    if len(_split_bands(a + b, boxes, rm)) > 1:
+                        continue  # two printed lines: the pitch is wrong (twice the true one)
                     if min(ba[2], bb2[2]) > max(ba[0], bb2[0]) or weight(a) == 0 or weight(b) == 0:
                         lines[i] = a + b
                         del lines[i + 1]

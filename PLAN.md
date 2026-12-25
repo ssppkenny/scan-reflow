@@ -463,6 +463,9 @@ Next, in this order:
     Left in kolmogorov, in this order: words of neighbouring lines mixed up in small print (16, 14, 155, 224); text and
     formulas out of order (422, 311, 334); lost or drifting limits (69, 187); running heads in the text (about half of
     the sample pages); "=" printed twice at a line break ("x = = lim"; 69, 187); braces 26, 209 (worn in the scan).
+40r. (done 2026-12-25) Words of neighbouring lines mixed up: two touching lines were taken for one row (about 45 rows in
+    six books, mostly small print). A row with two bands of letters is split, whatever its height, and never joined again.
+    kolmogorov: shrunk 111 -> 98, loose 2067 -> 2034; littlewood loose 873 -> 861; archimedes 240 -> 234.
 40q. Measure on one core, with a quiet machine, where the time per page goes (DjVu, model, rules, reflow, Tesseract):
     the user wants no performance problems on a phone; slow parts of our own go to Rust when the rules are stable.
 41. Reading-order breaks (Clausner 2013).

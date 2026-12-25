@@ -1665,6 +1665,25 @@ def test_a_small_index_belongs_to_the_sign_above_it():
     assert sorted(built[0][3][0]) == [0, 1, 2, 5, 6, 7] and built[0][3][1] == [3, 4]
 
 
+def test_a_row_with_two_bands_of_letters_is_two_lines():
+    from types import SimpleNamespace as NS
+
+    from page_segmentation.textlayout import _split_bands
+
+    def sizes(*groups):
+        boxes = np.array([b for g in groups for b in g])
+        return [len(p) for p in _split_bands(list(range(len(boxes))), boxes, NS(char_lo=16.0, char_h=20.0))]
+
+    def letters(n, y, x=0, tail=()):
+        return [(x + 15 * k, y - 20, x + 15 * k + 12, y + (12 if k in tail else 0)) for k in range(n)]
+    assert sizes(letters(20, 100, tail=(3, 9)), letters(20, 134)) == [20, 20]  # tails reach the next line
+    assert sizes(letters(20, 100), letters(4, 134)) == [20, 4]  # a paragraph's short last line
+    assert sizes(letters(20, 100), letters(4, 134, x=150)) == [24]  # limits under a sign
+    bar = [(150, 90, 210, 93)]
+    assert sizes(letters(9, 100), letters(9, 100, x=230), bar, letters(4, 80, x=150), letters(4, 125, x=150)) == [27]
+    assert sizes(letters(20, 100, tail=(3, 9))) == [20]
+
+
 def test_a_tilt_is_no_paragraph_indent():
     from types import SimpleNamespace as NS
 
