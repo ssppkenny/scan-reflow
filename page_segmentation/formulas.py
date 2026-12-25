@@ -85,11 +85,19 @@ def _bracket(m: np.ndarray, char_h: float) -> int:
 
 def _parts(labels: np.ndarray) -> list[tuple[tuple[int, int, int, int], np.ndarray]]:
     """(box, mask) of every component of a crop."""
+    ys, xs = np.nonzero(labels)
+    if len(ys) == 0:
+        return []
+    c = labels[ys, xs]
+    order = np.argsort(c, kind="stable")
+    c, ys, xs = c[order], ys[order], xs[order]
+    first = np.concatenate([[0], np.nonzero(np.diff(c))[0] + 1])
+    last = np.append(first[1:], len(c)) - 1
+    left, right = np.minimum.reduceat(xs, first), np.maximum.reduceat(xs, first)
     out = []
-    for c in np.unique(labels[labels > 0]):
-        ys, xs = np.nonzero(labels == c)
-        b = (int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)
-        out.append((b, labels[b[1]:b[3], b[0]:b[2]] == c))
+    for n, x0, y0, x1, y1 in zip(c[first], left, ys[first], right, ys[last]):
+        b = (int(x0), int(y0), int(x1) + 1, int(y1) + 1)
+        out.append((b, labels[b[1]:b[3], b[0]:b[2]] == n))
     return out
 
 

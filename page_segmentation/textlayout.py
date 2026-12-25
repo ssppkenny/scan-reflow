@@ -779,7 +779,7 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
     ky = _odd(pm.pitch) if pm.pitch > 0 else _odd(pm.char_h)
     merged = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((ky, _odd(pm.word_gap_hi)), np.uint8))
     _n, blab, _st, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
-    pairs = np.unique(np.stack([blab[mask], ink_labels[mask] - 1], axis=1), axis=0)
+    pairs = _blob_pairs(blab, ink_labels, mask)
     groups: dict[int, list[int]] = {}
     for b, c in pairs.tolist():
         groups.setdefault(b, []).append(c)
@@ -890,6 +890,23 @@ def _split_bands(comps: list[int], boxes: np.ndarray, rm: PageMetrics) -> list[l
     if not all(parts):
         return [comps]
     return [q for p in parts for q in _split_bands(p, boxes, rm)]
+
+
+def _blob_pairs(blobs: np.ndarray, labels: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """The distinct rows (blob, component) of the ink in `mask`, sorted.
+
+    A component is connected, so it lies in one blob: one look-up per
+    component does for the sorting of all ink pixels."""
+    b, c = blobs[mask], labels[mask]
+    if len(c) == 0:
+        return np.zeros((0, 2), dtype=np.int64)
+    home = np.full(int(c.max()) + 1, -1, dtype=np.int64)
+    home[c] = b
+    if not np.array_equal(home[c], b):  # a component in several blobs
+        return np.unique(np.stack([b, c - 1], axis=1), axis=0)
+    comps = np.nonzero(home >= 0)[0]
+    order = np.argsort(home[comps], kind="stable")
+    return np.stack([home[comps], comps - 1], axis=1)[order]
 
 
 def _same_row(a, b) -> bool:
@@ -1111,7 +1128,7 @@ def _region_lines(comp_ids: np.ndarray, boxes: np.ndarray, ink_labels: np.ndarra
     mask = np.isin(crop, comp_ids + 1)
     merged = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((1, _odd(rm.word_gap_hi)), np.uint8))
     _nb, blab, bst, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
-    pairs = np.unique(np.stack([blab[mask], crop[mask] - 1], axis=1), axis=0)
+    pairs = _blob_pairs(blab, crop, mask)
     members: dict[int, list[int]] = {}
     for b, c in pairs.tolist():
         members.setdefault(b, []).append(c)
@@ -1663,7 +1680,7 @@ def _merge_regions_sharing_lines(regions, owner, ink_labels, boxes, pm: PageMetr
     _n, blab, bst, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
     bboxes = _stats_boxes(bst)
     piece_regions: dict[int, set[int]] = {}
-    pairs = np.unique(np.stack([blab[mask], ink_labels[mask] - 1], axis=1), axis=0)
+    pairs = _blob_pairs(blab, ink_labels, mask)
     for b, c in pairs.tolist():
         piece_regions.setdefault(b, set()).add(int(owner[c]))
 
@@ -2039,7 +2056,7 @@ def _absorb_inline_blocks(regions, owner, ink_labels, boxes, pm: PageMetrics):
     mask = np.isin(ink_labels, sel + 1)
     merged = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((1, _odd(pm.word_gap_hi)), np.uint8))
     _n, blab, _st, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
-    pairs = np.unique(np.stack([blab[mask], ink_labels[mask] - 1], axis=1), axis=0)
+    pairs = _blob_pairs(blab, ink_labels, mask)
     rows: dict[int, list[int]] = {}
     for b, c in pairs.tolist():
         rows.setdefault(b, []).append(c)
@@ -3582,7 +3599,7 @@ def _rows_back_to_text(regions, owner, ink_labels, boxes, pm: PageMetrics) -> np
     mask = np.isin(ink_labels, sel + 1)
     merged = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((1, _odd(pm.word_gap_hi)), np.uint8))
     _n, blab, _st, _ = cv2.connectedComponentsWithStats(merged, connectivity=8)
-    pairs = np.unique(np.stack([blab[mask], ink_labels[mask] - 1], axis=1), axis=0)
+    pairs = _blob_pairs(blab, ink_labels, mask)
     rows: dict[int, list[int]] = {}
     for b, c in pairs.tolist():
         rows.setdefault(b, []).append(c)

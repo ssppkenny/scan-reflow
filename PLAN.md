@@ -466,8 +466,10 @@ Next, in this order:
 40r. (done 2026-12-25) Words of neighbouring lines mixed up: two touching lines were taken for one row (about 45 rows in
     six books, mostly small print). A row with two bands of letters is split, whatever its height, and never joined again.
     kolmogorov: shrunk 111 -> 98, loose 2067 -> 2034; littlewood loose 873 -> 861; archimedes 240 -> 234.
-40q. Measure on one core, with a quiet machine, where the time per page goes (DjVu, model, rules, reflow, Tesseract):
-    the user wants no performance problems on a phone; slow parts of our own go to Rust when the rules are stable.
+40q. (done 2026-12-25) Time per page on one core of the Mac, median of 6-8 pages, 3.5-17 Mpx: DjVu 0.01-0.02 s, model
+    0.03-0.04 s (onnxruntime may use more threads), our rules 0.6-1.8 s, Tesseract for syllables about 0.5 s, reflow and
+    drawing 0.04-0.14 s. Two slow spots replaced (`_blob_pairs`, `formulas._parts`), results identical on 496 pages and
+    3533 formulas: rules now 0.3-0.7 s. What is left is mostly OpenCV (connected components, dilate) and `_same_row`.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
