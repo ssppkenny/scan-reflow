@@ -808,11 +808,19 @@ def _larger_letters(owner, boxes, pm: PageMetrics) -> np.ndarray:
 
 def _spaced_rows(blobs: list[list[int]], boxes, letter, extent, pm: PageMetrics) -> list[list[int]]:
     """Join lone letters that together make one centred row (a heading set
-    with wide spaces, "Г л а в а"): more than three pieces on one foot, evenly
+    with wide spaces, "Г л а в а"): more than three letters on one foot, evenly
     centred in the column, no gap over three times the typical one."""
     if extent is None:
         return blobs
-    lone = [k for k, g in enumerate(blobs) if 1 <= sum(bool(letter[c]) for c in g) <= 3]
+    def spaced(g):
+        """One to three letters, or more of them all set far apart."""
+        b = boxes[[c for c in g if letter[c]]]
+        if len(b) <= 3:
+            return len(b) > 0
+        b = b[np.argsort(b[:, 0])]
+        return bool((b[1:, 0] - b[:-1, 2]).min() > 2 * pm.letter_gap and np.ptp(b[:, 3]) <= pm.char_h / 2)
+
+    lone = [k for k, g in enumerate(blobs) if spaced(g)]
     box = {k: _union(boxes[[c for c in blobs[k] if letter[c]]]) for k in lone}
     gone, joined = set(), []
     for k in lone:
@@ -821,7 +829,15 @@ def _spaced_rows(blobs: list[list[int]], boxes, letter, extent, pm: PageMetrics)
         row = sorted((j for j in lone if j not in gone and _same_row(box[j], box[k])
                       and extent[0] <= box[j][0] and box[j][2] <= extent[1]
                       and abs(box[j][3] - box[k][3]) <= pm.char_h / 2), key=lambda j: box[j][0])
-        if len(row) <= 3:
+        if len(row) < 2 or sum(bool(letter[c]) for j in row for c in blobs[j]) <= 3:
+            continue
+        # nothing else stands in the row (a running head: "§ 3", the title, the page number)
+        y0, y1 = box[k][1], box[k][3]
+        mid = (boxes[:, 1] + boxes[:, 3]) / 2
+        own = {c for j in row for c in blobs[j]}
+        between = np.nonzero(letter & (mid > y0) & (mid < y1) & (boxes[:, 0] > box[row[0]][0])
+                             & (boxes[:, 2] < box[row[-1]][2]))[0]
+        if any(c not in own for c in between.tolist()):
             continue
         gaps = [box[b][0] - box[a][2] for a, b in zip(row, row[1:])]
         middle = (box[row[0]][0] + box[row[-1]][2] - extent[0] - extent[1]) / 2.0
@@ -1468,6 +1484,47 @@ def _rescue_marks(built, owner, boxes, hs, pm: PageMetrics) -> None:
         if best is not None:
             bi, li = best
             built[bi][3][li] = built[bi][3][li] + [c]
+
+
+def _attach_dashes(built, regions, owner, boxes, hs, pm: PageMetrics) -> None:
+    """Give dashes left out of every line to their line (in place): in
+    "— ...yes" only dots stand beside the dash, and at the end of a line the
+    dash can lie in the detector's box of a picture, outside the drawing.
+
+    A dash is long and thin, stands half-way up the letters of its line,
+    beside it by no more than a word gap or in a gap of it.
+    """
+    placed = {c for _r, _ids, _rm, lc, _g in built for l in lc for c in l}
+    ws = boxes[:, 2] - boxes[:, 0]
+    for c in np.nonzero((ws >= pm.char_h) & (ws <= 4 * pm.char_h) & (ws > 3 * hs) & (hs < pm.char_lo / 2))[0].tolist():
+        if c in placed:
+            continue
+        x0, y0, x1, y1 = boxes[c]
+        if owner[c] >= 0:
+            r = regions[owner[c]]
+            if r.is_text or r.kind != "image" or min(x1, r.box[2]) > max(x0, r.box[0]) and min(
+                    y1, r.box[3]) > max(y0, r.box[1]):
+                continue
+        best = None
+        for bi, (_r, _ids, rm, lc, _geo) in enumerate(built):
+            for li, l in enumerate(lc):
+                lb = boxes[l]
+                tall = pm.is_char(hs[l]) & (rm is pm)
+                if tall.sum() < 3 or not (lb[:, 1].min() < y0 and y1 < lb[:, 3].max()):
+                    continue
+                gap = np.maximum(lb[:, 0] - x1, x0 - lb[:, 2])
+                within = (lb[tall, 2] <= x0).any() and (lb[tall, 0] >= x1).any()
+                if gap.min() < 0 or gap.min() > pm.word_gap_hi and not within:
+                    continue
+                # the small letters nearest to it: their middle
+                near = lb[tall][np.argsort(gap[tall])[:6]]
+                foot = float(np.median(near[:, 3]))
+                off = abs((y0 + y1) / 2 - (foot - pm.char_h / 2))
+                if off <= pm.char_h / 3 and (best is None or off < best[0]):
+                    best = (off, bi, li)
+        if best is not None:
+            _, bi, li = best
+            built[bi][3][li] = list(built[bi][3][li]) + [c]
 
 
 def _attach_limits(built, owner, boxes, hs, pm: PageMetrics) -> set[int]:
@@ -3761,7 +3818,8 @@ def _unite_blocks(out: list, pm: PageMetrics) -> None:
     A block is shown as an image of its box, so ink in two boxes is shown
     twice and a drawing in two boxes is cut. Two blocks are one when their
     boxes share at least half of the smaller one, two pictures already when
-    they reach into each other by a letter's height both ways.
+    they reach into each other by a letter's height both ways (side by side in
+    one row: by more than a letter gap).
 
     A sum or a long division comes as formula blocks, strips (a rule with
     its marks: a "picture" lower than two lines) and short text, one number
@@ -3782,8 +3840,11 @@ def _unite_blocks(out: list, pm: PageMetrics) -> None:
         small = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
         return ix > 0 and iy > 0 and 2 * ix * iy >= small
 
-    def cut(a, b):  # two pictures reaching into each other by a letter both ways
-        return min(min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])) >= pm.char_h
+    def cut(a, b):
+        """Two pictures reaching into each other by a letter both ways, or
+        side by side in one row and overlapping by more than a letter gap."""
+        ix, iy = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+        return min(ix, iy) >= pm.char_h or ix > pm.letter_gap and _same_row(a, b)
 
     def follows(a, b):
         return min(a[2], b[2]) > max(a[0], b[0]) and max(a[1] - b[3], b[1] - a[3]) < pm.char_h
@@ -4491,6 +4552,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         if missed:
             return analyze_page(gray, found + missed, second_pass=True, cut=cut)
     _rescue_marks(built, owner, boxes, hs, pm)
+    _attach_dashes(built, regions, owner, boxes, hs, pm)
     limits = _limit_lines(built, boxes, hs, pm)
     _attach_brackets(built, regions, owner, boxes, hs, labels, pm)
     limits |= _attach_limits(built, owner, boxes, hs, pm)

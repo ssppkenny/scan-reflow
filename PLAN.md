@@ -498,6 +498,10 @@ Next, in this order:
 40y. (done 2026-12-25) Letters of two lines that touch (the tail of a "p" on the letter below) are parted at the
     thinnest row (`_touching_lines`), then the page is read again: 33 places in seven books, 27 in kolmogorov. No check
     sees this mistake (a stray letter is shown, so not lost); found by looking at pages.
+40z. (done 2026-12-25) Dashes with only dots beside them or in a wide gap go to their line (`_attach_dashes`); a spaced
+    heading found in halves is one line, a running head is not; pictures side by side that overlap are one; the hyphen
+    of a doubled word stays ("синее-синее"). archimedes1: lost ink 14 per 100 pages (first run 31). Left there: 110 (text
+    after its picture), small drawings on 44, 98, 109. Next: first run of littlewood1990 on this commit, score first.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

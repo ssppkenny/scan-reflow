@@ -1102,6 +1102,7 @@ def test_word_list_tells_a_words_own_hyphen(left, right, own):
              "чтобы": 3, "взгляните": 3, "четвер": 1, "ручка": 3, "радиус-вектор": 1}
     assert is_own_hyphen(left, right, words) is own
     assert is_own_hyphen(left, right, {}) is False  # no list: joined, as before
+    assert is_own_hyphen("синее", "синее", {}) is True  # a doubled word
 
 
 def test_a_words_own_hyphen_stays_when_its_halves_are_joined():
@@ -1833,6 +1834,44 @@ def test_letters_of_two_lines_that_touch_are_parted():
     out[0].lines[0] = Line((10, 20, 236, 40), (0.0, 40.0), 14.0, out[0].lines[0].words)
     out[0].lines[1] = Line((10, 60, 236, 80), (0.0, 80.0), 14.0, out[0].lines[1].words)
     assert _touching_lines(out, labels) == []
+
+
+def test_a_dash_before_dots_belongs_to_its_line():
+    from types import SimpleNamespace
+
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _attach_dashes
+    import inspect
+
+    fields = {k: 0.0 for k in inspect.signature(PageMetrics).parameters}
+    fields.update(char_lo=12.0, char_h=20.0, char_hi=30.0, letter_gap=5.0, word_gap_hi=30.0, pitch=40.0)
+    pm = PageMetrics(**fields)
+    dots = [(60 + 10 * k, 37, 63 + 10 * k, 40) for k in range(3)]
+    letters = [(100 + 25 * k, 20, 118 + 25 * k, 40) for k in range(5)]
+    # a dash before the dots, a rule under the line, a dash far off in the margin
+    boxes = np.array(dots + letters + [(10, 28, 50, 32), (100, 44, 140, 47), (400, 28, 440, 32)])
+    hs = boxes[:, 3] - boxes[:, 1]
+    owner = np.array([0] * 8 + [-1] * 3)
+    built = [(None, np.arange(8), pm, [list(range(8))], None)]
+    _attach_dashes(built, [SimpleNamespace(is_text=True)], owner, boxes, hs, pm)
+    assert sorted(built[0][3][0]) == list(range(9))
+
+
+def test_lone_letters_of_a_centred_row_are_one_heading():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _spaced_rows
+    import inspect
+
+    fields = {k: 0.0 for k in inspect.signature(PageMetrics).parameters}
+    fields.update(char_lo=12.0, char_h=20.0, char_hi=30.0, letter_gap=5.0, word_gap_hi=40.0, pitch=40.0)
+    pm = PageMetrics(**fields)
+    boxes = np.array([(100 + 100 * k, 0, 120 + 100 * k, 20) for k in range(9)])  # centred in 0..1020
+    blobs = [[k] for k in range(9)]
+    letter = np.ones(9, dtype=bool)
+    assert _spaced_rows(blobs, boxes, letter, (0, 1020), pm) == [list(range(9))]
+    # a running head: the title between its ends belongs to another block
+    head = [[0, 1], [7, 8]]
+    assert _spaced_rows(head, boxes, letter, (0, 1020), pm) == head
 
 
 def test_letters_of_a_larger_font_are_no_drawing():
