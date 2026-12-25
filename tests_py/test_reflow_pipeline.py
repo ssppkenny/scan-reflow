@@ -942,6 +942,19 @@ def test_the_drawn_hyphen_has_the_size_of_the_broken_word():
     assert drawn and all(p.dst[2] - p.dst[0] == 10 for p in drawn)
 
 
+def test_width_for_a_number_of_words():
+    from page_segmentation.reflow import width_for_words
+
+    layout = _spelled([[5] * 12] * 12)
+    part = width_for_words(layout, 5)
+    rows = {}
+    for p in reflow(layout, round(part * layout.width) + 1).placements:
+        rows[p.dst[1]] = rows.get(p.dst[1], 0) + 1
+    assert set(list(rows.values())[:-1]) == {5}
+    assert width_for_words(layout, 10) > 1.9 * part  # twice the words, twice the width
+    assert width_for_words(_spelled([[5, 5]]), 5) is None  # a title page says nothing
+
+
 def test_every_glyph_is_placed_once_whatever_the_width():
     import sys
 

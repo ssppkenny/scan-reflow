@@ -845,6 +845,23 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
     return flow
 
 
+MARGIN = 0.03  # on each side, as part of the width
+
+
+def width_for_words(layout: PageLayout, count: float) -> float | None:
+    """The width, as part of the page's, whose rows hold about `count` words of
+    the page's running text (words divided at a line's end count once); None
+    for a page with less than three such rows of text."""
+    lines = [ln for r in layout.regions if r.is_text and r.kind == "text" for ln in r.lines if ln.words]
+    words = sum(len(ln.words) - ends_with_hyphen(ln) for ln in lines)
+    if words < 3 * count:
+        return None
+    gaps = _word_gaps(lines)
+    space = float(np.median(gaps)) if gaps else 0.0
+    ink = sum(w.box[2] - w.box[0] for ln in lines for w in ln.words)
+    return min(1.0, (count * ink / words + (count - 1) * space) / (1 - 2 * MARGIN) / layout.width)
+
+
 def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None = None,
            justify: bool = True, include_furniture: bool = False,
            max_stretch: float = 3.0, block_gap: float = 0.5,
@@ -860,7 +877,7 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
     """
     if width <= 0 or zoom <= 0:
         raise ValueError("width and zoom must be positive")
-    m = int(round(0.03 * width)) if margin is None else int(margin)
+    m = int(round(MARGIN * width)) if margin is None else int(margin)
     m = max(0, min(m, width // 4))
     avail = max(1, width - 2 * m)
     page_pitch = _page_pitch(layout)

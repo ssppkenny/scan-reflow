@@ -548,6 +548,8 @@ Next, in this order:
     the resolution of its page image, any other page at 300 dpi. Tried on single pages of eight PDFs. Seen there: dark scan
     borders are kept as pictures and disturb the text beside them, program listings lose their line breaks, two pages
     on one sheet stay one page.
+41k. Text size per book: a new book starts with rows of about 5 words (`BookSession.width_for_words`, median of 3 sample
+    pages; full rows of 16 books hold 4.4-5.0), the largest zoom is about 8 letters a row; both remembered per book.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

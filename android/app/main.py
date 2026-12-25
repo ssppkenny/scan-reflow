@@ -35,6 +35,7 @@ def strips(image, limit: int = STRIP):
         y = e
 
 
+WORDS = 5  # the text size a book starts with: about as many words in a row
 FEWEST = 8  # the largest text: a row is this many x-heights wide, about as many letters
 
 
@@ -76,6 +77,11 @@ class Reader:
             self.languages.fetch(part, self.data, lambda done, name=part.name: progress(name, done))
         with self.lock:
             self.session.set_language(language)
+
+    def usual_columns(self) -> float:
+        """The `columns` a book starts with, from the words on its sample pages."""
+        with self.lock:
+            return self.session.width_for_words(WORDS) or 0.5
 
     def page(self, i: int, columns: float) -> tuple[list[bytes], dict, float]:
         """PNG strips of page `i`, the timings, and the least useful `columns`:
@@ -228,7 +234,13 @@ def main(page: ft.Page):
                 return
             shelf.note(path, turns=turns)
             log(f"opened {os.path.basename(path)} in {seconds:.2f} s")
-            state["columns"] = known.get("columns", 0.5)
+            if "columns" not in known:
+                say("Finding the text size for this book…", True)
+                t = time.perf_counter()
+                known = {**known, "columns": state["reader"].usual_columns()}
+                shelf.note(path, columns=known["columns"])
+                log(f"text size: row = {known['columns']:.2f} of the page, {time.perf_counter() - t:.2f} s")
+            state["columns"] = known["columns"]
             show(known.get("page", 0))
 
         page.run_thread(guarded(work))

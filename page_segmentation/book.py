@@ -17,7 +17,7 @@ from page_segmentation import syllables as _syllables
 from page_segmentation.languages import DEFAULT as DEFAULT_LANGUAGE
 from page_segmentation.languages import BookLanguage
 from page_segmentation.layout import LayoutDetector, Region, default_model_path, fallback_regions
-from page_segmentation.reflow import ReflowResult, reflow, render
+from page_segmentation.reflow import ReflowResult, reflow, render, width_for_words
 from page_segmentation.shadow import remove_fold_shadow
 from page_segmentation.straighten import StraightenResult, straighten_page
 from page_segmentation.textlayout import PageLayout, analyze_page
@@ -103,11 +103,32 @@ class BookSession:
         if self._turns is None:
             from page_segmentation.orientation import document_turns
 
-            n = self.page_count
-            k = max(1, min(self._sample, n))
-            idx = sorted({int(round(v)) for v in np.linspace(0, n - 1, k + 2)[1:-1]}) or [0]
-            self._turns = document_turns([self.page(i) for i in idx], self.detector)
+            self._turns = document_turns([self.page(i) for i in self._sample_pages()], self.detector)
         return self._turns
+
+    def _sample_pages(self) -> list[int]:
+        """Up to `orientation_sample` pages spread evenly through the book."""
+        n = self.page_count
+        k = max(1, min(self._sample, n))
+        return sorted({int(round(v)) for v in np.linspace(0, n - 1, k + 2)[1:-1]}) or [0]
+
+    def width_for_words(self, count: float, pages: int = 3) -> float | None:
+        """The reflow width, as part of the page width, whose rows hold about
+        `count` words of the book's running text; None if there is no text.
+
+        The median of `pages` of the sample pages, from the middle of the book
+        outwards; pages with less than a few rows of text say nothing.
+        """
+        found = []
+        sample = self._sample_pages()
+        for i in sorted(sample, key=lambda i: abs(i - self.page_count / 2)):
+            a = self.segment(i)
+            part = width_for_words(a.layout, count)
+            if part is not None:
+                found.append(part)
+                if len(found) == pages:
+                    break
+        return float(np.median(found)) if found else None
 
     @staticmethod
     def default_detector() -> LayoutDetector | None:
