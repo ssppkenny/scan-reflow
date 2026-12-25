@@ -1779,6 +1779,30 @@ def test_a_sign_repeated_after_the_line_break_is_shown_once():
     assert layout([(0, 0, np.ones((20, 22), bool))]).regions[0].lines[1].words[0].repeated == 0  # as wide as a letter
 
 
+def test_a_line_of_limits_goes_to_the_line_of_its_signs():
+    from types import SimpleNamespace
+
+    from page_segmentation.textlayout import _limit_lines
+
+    def moved(*limit, sign=(300, 80, 340, 130)):
+        """Two lines of text 20 high, a sign in the first one, `limit` a line between them."""
+        def row(y):
+            return [(x, y, x + 15, y + 20) for x in range(0, 900, 20) if not sign[0] - 20 < x < sign[2] + 5]
+        first, second = [*row(100), sign], row(170)
+        boxes = np.array([*first, *limit, *second])
+        n, m = len(first), len(limit)
+        lines = [list(range(n)), list(range(n, n + m)), list(range(n + m, len(boxes)))]
+        built = [(None, np.arange(len(boxes)), None, lines, None)]
+        pm = SimpleNamespace(char_lo=10, pitch=70.0, letter_gap=6)
+        return len(_limit_lines(built, boxes, boxes[:, 3] - boxes[:, 1], pm)), len(built[0][3])
+    assert moved((300, 133, 312, 150), (315, 138, 325, 144), (328, 130, 338, 150)) == (3, 2)  # "k=1"
+    assert moved((335, 133, 350, 150), (353, 130, 368, 150), (371, 130, 386, 150)) == (0, 3)  # "Then" beside it
+    assert moved(*[(x, 133, x + 15, 153) for x in range(200, 440, 20)]) == (0, 3)  # a line of text centred under it
+    lim = (302, 100, 338, 120)  # a word of letters, no sign: the limit is lower than they are
+    assert moved((295, 126, 307, 138), (309, 128, 325, 136), (328, 126, 345, 138), sign=lim) == (3, 2)
+    assert moved((295, 126, 307, 146), (309, 126, 325, 146), (328, 126, 345, 146), sign=lim) == (0, 3)
+
+
 def test_a_formula_between_two_lines_parts_their_block():
     from page_segmentation.textlayout import Line, RegionLayout, _split_around_formulas
 

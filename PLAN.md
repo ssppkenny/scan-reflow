@@ -482,6 +482,9 @@ Next, in this order:
 40u. (done 2026-12-25) Signs printed twice at a line break ("x =" / "= y", in all four Russian books) are shown once:
     `_repeated_signs` marks them (`Word.repeated`), the reflow leaves the second out inside a paragraph. 115 places
     (kolmogorov 95), each looked at. Left: kolmogorov 129 (crooked "="), 187 (a sum's "n=1" between the lines).
+40v. (done 2026-12-25) Lines of nothing but limits ("k=1", "n -> oo") go to the line of their sign (`_limit_lines`):
+    centred close to a sign taller than letters, or under one word in smaller letters. 122 lines, each looked at;
+    kolmogorov parted 297 -> 254, neighbours 55 -> 43, order 75 -> 70. Left: functions 110 ("t|n").
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

@@ -1431,6 +1431,109 @@ def _attach_limits(built, owner, boxes, hs, pm: PageMetrics) -> set[int]:
     return set(home)
 
 
+def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
+    """Give lines that hold nothing but limits to the line of their signs (in
+    place). Returns the components moved.
+
+    The "k=1" under a sum is as large as small letters, so it makes a line of
+    its own. Every piece of such a line (parted by more than a letter is high)
+    stands centred close under or over a sign taller than letters; or, under
+    a word like "lim", it is lower than letters with a stem and nearer to the
+    word than the lines of the page are to each other.
+    """
+    lines = [(bi, li, np.asarray(l, dtype=np.int64)) for bi, (_r, _ids, _rm, lc, _g) in enumerate(built)
+             for li, l in enumerate(lc) if len(l)]
+    letters = np.concatenate([hs[l] for *_, l in lines]) if lines else np.zeros(0)
+    letters = letters[letters >= pm.char_lo]
+    if len(letters) == 0 or pm.pitch <= 0:
+        return set()
+    x = float(np.median(letters))
+    moves = []
+    for bi, li, l in lines:
+        lb = boxes[l]
+        if lb[:, 3].max() - lb[:, 1].min() > 2 * x or hs[l].max() > 1.4 * x:
+            continue
+        pieces = []
+        for k in np.argsort(lb[:, 0]):
+            if pieces and lb[k, 0] - pieces[-1][2] <= x:
+                pieces[-1] = _union([pieces[-1], lb[k]])
+            else:
+                pieces.append(tuple(lb[k]))
+        best = None
+        for bj, lj, t in lines:
+            if (bj, lj) == (bi, li):
+                continue
+            tb = boxes[t]
+            total, stem = 0.0, False
+            for x0, y0, x1, y1 in pieces:
+                mid, near = (x0 + x1) / 2, None
+                over = np.minimum(tb[:, 2], x1) - np.maximum(tb[:, 0], x0) > 0
+                gap = np.maximum(tb[:, 1] - y1, y0 - tb[:, 3])
+                for k in np.nonzero(over & (hs[t] >= 1.5 * x))[0]:
+                    w = tb[k, 2] - tb[k, 0]
+                    # (a last line of text centred under a "ф" is far wider than it; limits are
+                    # at most 2.5 times as wide as their sign in the books seen)
+                    # What is wider than its sign is centred on it; the 3 of a cube root is not.
+                    off = abs((tb[k, 0] + tb[k, 2]) / 2 - mid)
+                    if x1 - x0 <= 3 * min(w, hs[t][k]) and hs[t][k] >= 1.8 * x \
+                            and off <= max(w, x) / (2 if x1 - x0 <= w else 4) \
+                            and -x / 2 <= gap[k] <= x and w >= x / 2:
+                        near = float(gap[k]) if near is None else min(near, float(gap[k]))
+                if near is None:
+                    break
+                total += max(near, 0.0)
+            else:
+                if best is None or total < best[0]:
+                    best = (total, bj, lj)
+        # (a footnote rule is wider than any limit)
+        if best is None and len(pieces) == 1 and hs[l].max() <= 1.05 * x and pieces[0][2] - pieces[0][0] <= 6 * x:
+            best = _under_word(pieces[0], l, lines, (bi, li), boxes, hs, x, pm)
+        if best is not None:
+            moves.append((bi, li, best[1], best[2]))
+    gone = {(bi, li) for bi, li, *_ in moves}
+    moved: set[int] = set()
+    for bi, li, bj, lj in moves:
+        if (bj, lj) in gone:
+            continue
+        moved.update(int(c) for c in built[bi][3][li])
+        built[bj][3][lj] = list(built[bj][3][lj]) + [int(c) for c in built[bi][3][li]]
+        built[bi][3][li] = []
+    for _r, _ids, _rm, lc, _g in built:
+        lc[:] = [l for l in lc if len(l)]
+    return moved
+
+
+def _under_word(piece, own, lines, me, boxes, hs, x: float, pm: PageMetrics):
+    """The line with the word ("lim") that `piece` is centred under, or None.
+    Its letters are smaller than those of that line."""
+    x0, y0, x1, y1 = piece
+    for bj, lj, t in lines:
+        if (bj, lj) == me:
+            continue
+        tb = boxes[t]
+        high = hs[t] >= pm.char_lo
+        over = high & (np.minimum(tb[:, 2], x1) - np.maximum(tb[:, 0], x0) > 0)
+        rest = tb[high & ~over]
+        if not over.any() or not len(rest):
+            continue
+        # one word is over it, not a stretch of the line
+        word = tb[over][np.argsort(tb[over, 0])]
+        if (word[1:, 0] - np.maximum.accumulate(word[:, 2])[:-1] > pm.letter_gap).any():
+            continue
+        if np.median(hs[own]) > 0.9 * np.percentile(hs[t][high], 25):
+            continue
+        foot = float(np.median(tb[over, 3]))
+        # nearer than the next line of text would be
+        if not 0 <= y0 - foot <= x or y1 - foot > 0.8 * pm.pitch:
+            continue
+        # the letters over it are a word of their own, with it in the middle
+        a, b = float(tb[over, 0].min()), float(tb[over, 2].max())
+        clear = min([a - q for q in rest[:, 2] if q <= a] + [q - b for q in rest[:, 0] if q >= b] + [pm.pitch])
+        if abs((a + b) / 2 - (x0 + x1) / 2) <= x / 2 and clear > pm.letter_gap:
+            return 0.0, bj, lj
+    return None
+
+
 def _line_glyphs(comps: list[int], boxes: np.ndarray, accent_limit: float,
                  diacritic_limit: float | None = None, char_lo: float = 0.0) -> list[Glyph]:
     """Merge stacked pieces of one line into glyphs, ordered left to right.
@@ -4132,7 +4235,8 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         if missed:
             return analyze_page(gray, found + missed, second_pass=True)
     _rescue_marks(built, owner, boxes, hs, pm)
-    limits = _attach_limits(built, owner, boxes, hs, pm)
+    limits = _limit_lines(built, boxes, hs, pm)
+    limits |= _attach_limits(built, owner, boxes, hs, pm)
 
     for r, comp_ids, rm, line_comps, geo in built:
         lines_tmp = []
