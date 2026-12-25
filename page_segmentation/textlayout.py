@@ -166,7 +166,8 @@ class _UnionFind:
 # --------------------------------------------------------------------------
 # reading order of regions
 
-def xy_cut_order(boxes: list[Box], first: list[bool | None] | None = None) -> list[int]:
+def xy_cut_order(boxes: list[Box], first: list[bool | None] | None = None,
+                 columns: list[Box] | None = None) -> list[int]:
     """Reading order of boxes (Breuel 2003, "High performance document
     layout analysis"), by topological sort of two rules:
 
@@ -180,6 +181,12 @@ def xy_cut_order(boxes: list[Box], first: list[bool | None] | None = None) -> li
        them (a figure above its caption). Otherwise the page is one
        column there and the upper box comes first (a centred formula
        above a short line).
+
+    4. Beside a display formula (``first`` is None) in text of the full
+       width there are no columns: of the short words left of centred
+       formulas ("then", "and since") each is read in its own height.
+       `columns` are the text blocks; the text is of the full width when
+       those reaching over both boxes hold most of the height.
 
     Unlike a recursive XY-cut it needs no clean whitespace cuts, so boxes
     that overlap by a descender still order correctly. Ties (and any
@@ -195,8 +202,17 @@ def xy_cut_order(boxes: list[Box], first: list[bool | None] | None = None) -> li
     def xov(i, j):
         return min(b[i][2], b[j][2]) - max(b[i][0], b[j][0]) > 0
 
+    def one_column(a, r):
+        if first is None or not columns or first[a] is not False or first[r] is not None:
+            return False
+        ca, cr = (b[a][0] + b[a][2]) / 2, (b[r][0] + b[r][2]) / 2
+        over = sum(k[3] - k[1] for k in columns if k[0] <= ca and k[2] >= cr)
+        return 2 * over > sum(k[3] - k[1] for k in columns)
+
     def left_first(a, r):
         """Order of `a` (entirely left) and `r` (entirely right)."""
+        if one_column(a, r):
+            return _same_row(b[a], b[r]) or cy[a] < cy[r]
         if b[a][3] <= b[r][1]:  # the left box is also higher: it comes first
             return True
         if b[r][3] <= b[a][1]:
@@ -760,7 +776,7 @@ def _grow_along_rows(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
 
 
 def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=None,
-                         pictures=()):
+                         pictures=(), formulas=()):
     """Text regions for text the detector did not cover (a missed
     footnote, last line, or a lone short word between two boxes).
 
@@ -769,7 +785,9 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
     paragraph becomes one blob; blobs holding at least one character-
     sized component become text regions; blobs without a word (two
     letters side by side) on a box of `pictures` or within a word gap of
-    it are the picture's. Returns ``(regions, members)``.
+    it are the picture's. A single letter ("и") is a word where the text
+    begins, between two of the display `formulas`.
+    Returns ``(regions, members)``.
     """
     hs = boxes[:, 3] - boxes[:, 1]
     cand = np.nonzero((owner < 0) & (hs <= pm.char_hi))[0]
@@ -801,7 +819,10 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
         centred = (text_extent is not None and whole
                    and text_extent[0] <= box[0] and box[2] <= text_extent[1]
                    and abs((box[0] + box[2]) - (text_extent[0] + text_extent[1])) / 2.0 <= pm.word_gap_hi)
-        if not (in_text_row or has_word or centred):
+        joins = (text_extent is not None and whole and abs(box[0] - text_extent[0]) <= pm.char_h and pm.pitch > 0
+                 and any(-pm.char_h <= box[1] - f[3] <= 2 * pm.pitch and f[0] > box[2] for f in formulas)
+                 and any(-pm.char_h <= f[1] - box[3] <= 2 * pm.pitch and f[0] > box[2] for f in formulas))
+        if not (in_text_row or has_word or centred or joins):
             # a lone mark is text only in a row of text (the short word "с"
             # between two detector boxes) or centred in the text column (a
             # section number); alone in a margin or corner, a group needs
@@ -3300,7 +3321,9 @@ def _formula_numbers(out: list) -> dict[int, int]:
 
     A number ("(1.2)") stands in the row of its formula, beside it and
     narrower than it, at the edge of the text column. The detector mostly
-    calls it a formula too; it becomes a "formula_number" here.
+    calls it a formula too, sometimes text (then only a single word at the
+    right edge counts: at the left stand words like "or"); it becomes a
+    "formula_number" here.
     """
     kinds = ("formula", "formula_number")
     text = [ln for r in out if r.is_text and _region_kind_is_body(r) for ln in r.lines]
@@ -3310,7 +3333,8 @@ def _formula_numbers(out: list) -> dict[int, int]:
     xh = float(np.median([ln.x_height for ln in text]))
     of = {}
     for i, r in enumerate(out):
-        if r.kind not in kinds or r.is_text:
+        word = r.is_text and r.kind == "text" and len(r.lines) == 1 and len(r.lines[0].words) == 1
+        if not word and (r.kind not in kinds or r.is_text) or word and abs(r.box[2] - right) > xh:
             continue
         if min(abs(r.box[2] - right), abs(r.box[0] - left)) > xh:
             continue
@@ -3322,7 +3346,7 @@ def _formula_numbers(out: list) -> dict[int, int]:
             of[i] = min(beside, key=lambda j: abs((out[j].box[1] + out[j].box[3]) / 2 - cy))
     of = {i: j for i, j in of.items() if j not in of}
     for i in of:
-        out[i].kind = "formula_number"
+        out[i] = RegionLayout(out[i].box, "formula_number", out[i].score, False)
     return of
 
 
@@ -3330,6 +3354,30 @@ def _region_kind_is_body(r) -> bool:
     from page_segmentation.layout import FURNITURE_KINDS
 
     return r.kind not in FURNITURE_KINDS and r.kind not in CAPTION_KINDS
+
+
+def _split_around_formulas(out: list) -> None:
+    """A text block with a display formula between two of its lines becomes
+    two blocks, one above and one below it (in place). Not so with a picture:
+    its place is before the text wrapped around it."""
+    k = 0
+    while k < len(out):
+        r = out[k]
+        for f in out if r.is_text and len(r.lines) > 1 else ():
+            if f.kind != "formula" or f.is_text or not (r.box[1] < f.box[1] and f.box[3] < r.box[3]) or \
+                    min(r.box[2], f.box[2]) <= max(r.box[0], f.box[0]):
+                continue
+            if any(_same_row(ln.box, f.box) for ln in r.lines):
+                continue  # beside its lines
+            mid = f.box[1] + f.box[3]
+            above = [ln for ln in r.lines if ln.box[1] + ln.box[3] < mid]
+            below = [ln for ln in r.lines if ln.box[1] + ln.box[3] >= mid]
+            if above and below:
+                out[k:k + 1] = [RegionLayout(_union([ln.box for ln in part]), r.kind, r.score, True, part, r.line_pitch)
+                                for part in (above, below)]
+                break
+        else:
+            k += 1
 
 
 def _order_with_captions(out: list) -> list[int]:
@@ -3393,7 +3441,8 @@ def _order_with_captions(out: list) -> list[int]:
         f = numbers.get(k, k)
         return out[f].box[1], out[f].box[0], f, k in numbers, out[k].box[1]
 
-    for u in xy_cut_order(unit_boxes, is_block):
+    columns = [r.box for r in out if r.is_text and r.kind == "text"]
+    for u in xy_cut_order(unit_boxes, is_block, columns):
         order.extend(sorted(units[heads[u]], key=place))
     return order
 
@@ -3912,7 +3961,8 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     if has_text:
         regions, owner = _recover_missed_pictures(regions, owner, boxes, pm, extent, (w, h))
     pics = [r.box for r in regions if r.kind in GRAPHIC_KINDS]
-    extra, extra_members = (_recover_missed_text(labels, boxes, owner, pm, extent, pics)
+    displays = [r.box for r in regions if r.kind == "formula"]
+    extra, extra_members = (_recover_missed_text(labels, boxes, owner, pm, extent, pics, displays)
                             if has_text else ([], []))
     if not has_text:
         # The detector found no text: accept only recovered blocks that are
@@ -4123,5 +4173,6 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
                 crop = labels[y0:y1, x0:x1]
                 own = np.where(np.isin(crop, words), 0, crop)
                 r.rows = [_moved(row, x0, y0) for row in formula_rows(own, (0, 0, x1 - x0, y1 - y0), pm.char_h)]
+    _split_around_formulas(out)
     order = _order_with_captions(out)
     return PageLayout(w, h, [out[i] for i in order]), labels

@@ -470,6 +470,11 @@ Next, in this order:
     0.03-0.04 s (onnxruntime may use more threads), our rules 0.6-1.8 s, Tesseract for syllables about 0.5 s, reflow and
     drawing 0.04-0.14 s. Two slow spots replaced (`_blob_pairs`, `formulas._parts`), results identical on 496 pages and
     3533 formulas: rules now 0.3-0.7 s. What is left is mostly OpenCV (connected components, dilate) and `_same_row`.
+40s. (done 2026-12-25) Order of text and formulas: a block with a formula between two lines is split there; in text of the
+    full width, words left of centred formulas ("then", "and since") are read in their own height, not as a column; a
+    single letter ("и") at the text's left edge between two formulas is a word; a word at the right edge of a formula's
+    row is its number. 47 pages in six books; kolmogorov lost 131 -> 111, parted 329 -> 314, order 82 -> 76.
+    dvurog 174: three formula pictures now before a short paragraph instead of after it. Left: 9 lone letters (121, 156...).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

@@ -1684,6 +1684,47 @@ def test_a_row_with_two_bands_of_letters_is_two_lines():
     assert sizes(letters(20, 100, tail=(3, 9))) == [20]
 
 
+def test_words_left_of_centred_formulas_are_read_in_their_height():
+    from page_segmentation.textlayout import xy_cut_order
+
+    text = [(0, 0, 900, 200), (0, 500, 900, 900)]
+    words = [(0, 210, 90, 240), (0, 285, 150, 315), (0, 360, 40, 380)]  # "Then", "and since", "also"
+    formulas = [(250, 230, 700, 265), (250, 305, 700, 340), (300, 385, 650, 420)]
+    boxes, first = text + words + formulas, [False] * 5 + [None] * 3
+    assert xy_cut_order(boxes, first, text) == [0, 2, 5, 3, 6, 4, 7, 1]
+    # two columns: the right column's formulas stay in it
+    left, right = [(0, 0, 400, 500), (0, 520, 400, 900)], [(500, 0, 900, 300), (550, 480, 850, 530), (500, 560, 900, 900)]
+    assert xy_cut_order(left + right, [False] * 3 + [None, False], left + right[::2]) == [0, 1, 2, 3, 4]
+
+
+def test_a_word_at_the_right_edge_of_a_formulas_row_is_its_number():
+    from page_segmentation.textlayout import Line, RegionLayout, Word, _formula_numbers
+
+    def text(x0, y, x1):
+        return RegionLayout((x0, y, x1, y + 30), "text", 1.0, True,
+                            [Line((x0, y, x1, y + 30), (0.0, y + 25.0), 20.0, [Word((x0, y, x1, y + 30), [])])])
+    out = [text(0, 0, 900), RegionLayout((200, 50, 700, 120), "formula", 1.0, False), text(850, 70, 900),
+           text(0, 70, 60), text(0, 150, 900)]
+    assert _formula_numbers(out) == {2: 1}
+    assert [r.kind for r in out] == ["text", "formula", "formula_number", "text", "text"]
+
+
+def test_a_formula_between_two_lines_parts_their_block():
+    from page_segmentation.textlayout import Line, RegionLayout, _split_around_formulas
+
+    def line(y, x1=900):
+        return Line((0, y, x1, y + 30), (0.0, y + 25.0), 20.0, [])
+
+    def blocks(formula):
+        lines = [line(0), line(150), line(190)]
+        out = [RegionLayout((0, 0, 900, 220), "text", 1.0, True, lines), RegionLayout(formula, "formula", 1.0, False)]
+        _split_around_formulas(out)
+        return [len(r.lines) for r in out]
+    assert blocks((200, 40, 700, 140)) == [1, 2, 0]
+    assert blocks((200, 145, 700, 185)) == [3, 0]  # in a line
+    assert blocks((950, 40, 990, 140)) == [3, 0]  # beside the block
+
+
 def test_a_tilt_is_no_paragraph_indent():
     from types import SimpleNamespace as NS
 
