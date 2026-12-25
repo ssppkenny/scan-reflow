@@ -23,7 +23,7 @@ pixels of a word without pieces of neighbouring lines.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 import cv2
 import numpy as np
@@ -1143,7 +1143,11 @@ def _rejoin_fraction_parts(lines: list[list[int]], boxes: np.ndarray, rm: PageMe
                     # of the line above
                     return boxes[c][2] - boxes[c][0] <= x1 - x0
 
-                inside = [c for c in comps if c != f and within(c)]
+                def stroke(c):  # the other stroke of "=": no numerator, no denominator
+                    w, h = boxes[c][2] - boxes[c][0], boxes[c][3] - boxes[c][1]
+                    return h < rm.char_lo / 2 and 2 * w > x1 - x0
+
+                inside = [c for c in comps if c != f and within(c) and not stroke(c)]
                 has_above = any(0 <= y0 - boxes[c][3] <= rm.char_h for c in inside)
                 has_below = any(0 <= boxes[c][1] - y1 <= rm.char_h for c in inside)
                 if has_above == has_below:
@@ -2635,6 +2639,10 @@ def _recover_missed_pictures(regions, owner, boxes, pm: PageMetrics, extent, siz
             hg = np.maximum(boxes[:, 0] - b[2], b[0] - boxes[:, 2])
             near = (ov > 0) & (hg <= pm.letter_gap) & ~inside  # the drawing's own ink is no neighbour
             near[k] = False
+            # (a "+" with ink on both sides within a word gap stands in a line of text)
+            row = (ov > 0) & (hg > 0) & (hg <= pm.word_gap_hi) & ~inside
+            if (row & (cx < cx[k])).any() and (row & (cx > cx[k])).any():
+                continue
             if not near.any():
                 inside[k] = True
         kind = "image"
@@ -3264,6 +3272,37 @@ def _text_to_footnotes(out: list) -> None:
         above, over = base - y1, base - ln.x_height - y0  # room under it; how far it rises over the small letters
         return over > 0 and 3 * above >= ln.x_height and 2 * (y1 - y0) >= ln.x_height
 
+    # a "caption" right under a rule, with no text or picture between them, is
+    # a footnote: the detector took the rule for a picture
+    for k, r in enumerate(out):
+        if r.kind not in CAPTION_KINDS or not r.lines:
+            continue
+        above = [q for q in out if q is not r and q.box[3] <= r.box[1] and min(q.box[2], r.box[2]) > max(q.box[0], r.box[0])]
+        rule = max(above, key=lambda q: q.box[3], default=None)
+        if rule is None or rule.is_text or 2 * (rule.box[3] - rule.box[1]) > r.lines[0].x_height \
+                or r.box[1] - rule.box[3] > 3 * r.lines[0].x_height:
+            continue
+        for j, q in enumerate(out):
+            if j == k or q.is_text and q.kind == "text" and q.box[3] > r.box[1]:
+                out[j] = RegionLayout(q.box, "footnote", q.score, True, q.lines, q.line_pitch)
+        # the detector's box can end inside the note's line: its halves are one line
+        for j, q in enumerate(out):
+            if j != k and q.kind == "footnote" and q.lines and len(r.lines) == 1 \
+                    and _same_row(r.lines[0].box, q.lines[0].box) and r.box[2] <= q.lines[0].box[0]:
+                a, b = r.lines[0], q.lines[0]
+                words = list(a.words) + list(b.words)
+                n = len(a.words)
+                gaps = [v.box[0] - u.box[2] for u, v in zip(words, words[1:])]
+                if 2 * gaps[n - 1] < np.median(gaps):  # the box ended inside a word
+                    u, v = words[n - 1:n + 1]
+                    words[n - 1:n + 1] = [replace(v, box=_union([u.box, v.box]), glyphs=list(u.glyphs) + list(v.glyphs))]
+                whole = replace(b, box=_union([a.box, b.box]), words=words)
+                out[j] = RegionLayout(_union([r.box, q.box]), "footnote", q.score, True,
+                                      [whole] + list(q.lines[1:]), q.line_pitch)
+                del out[k]
+                break
+        break
+
     text = sorted((k for k, r in enumerate(out) if r.is_text and r.kind in ("text", "footnote") and r.lines),
                   key=lambda k: out[k].box[3], reverse=True)
     lines = [(k, i) for k in text for i in range(len(out[k].lines) - 1, -1, -1)]  # from the foot up
@@ -3560,13 +3599,16 @@ def _infer_display_lines(out: list, pm: PageMetrics) -> None:
 
     def raised_share(line):
         gs = [g.box for w in line.words for g in w.glyphs]
+        # (digits only: the line's own "x-height" is that of capitals)
+        small = min(line.x_height, x_height)
         up = sum(1 for g in gs
-                 if line.baseline_at((g[0] + g[2]) / 2.0) - g[3] > line.x_height / 2.0)
+                 if line.baseline_at((g[0] + g[2]) / 2.0) - g[3] > small / 2.0)
         return up / max(1, len(gs))
 
     body = [r for r in out if r.is_text and r.kind == "text" and len(r.lines) >= 2]
     if not body:
         return
+    x_height = float(np.median([l.x_height for r in body for l in r.lines]))
     fence = tukey_upper(np.array([raised_share(l) for r in body for l in r.lines]))
     starts = np.array([l.box[0] for r in body for l in r.lines], dtype=np.float64)
     ends = np.array([l.box[2] for r in body for l in r.lines], dtype=np.float64)
@@ -3583,8 +3625,10 @@ def _infer_display_lines(out: list, pm: PageMetrics) -> None:
         if r.kind in CAPTION_KINDS or r.kind in FURNITURE_KINDS:
             continue
         x0, y0, x1, y1 = r.lines[0].box
-        # between paragraphs: body text above and below (not a page number)
-        if not (any(b.box[3] <= y0 for b in body) and any(b.box[1] >= y1 for b in body)):
+        # between paragraphs: body text above and text below (not a page number)
+        if not (any(b.box[3] <= y0 for b in body)
+                and any(b.box[1] >= y1 for b in out if b.is_text and b.kind in ("text", "footnote")
+                        and len(b.lines) >= 2)):
             continue
         left, right = x0 - col_left, col_right - x1
         if not (min(left, right) > indent + pm.word_gap_hi and abs(left - right) < min(left, right)):
@@ -4327,6 +4371,7 @@ def _touching_lines(out: list[RegionLayout], labels: np.ndarray) -> list[tuple[i
     letters in both, and is thin between them: a stroke, no wider than half
     a letter, at the thinnest row between the upper line's baseline and the
     lower line's letters. Brackets over two lines are one sign.
+    An exponent touched by the tail above it is parted too.
     """
     from page_segmentation.formulas import _bracket
 
@@ -4351,8 +4396,10 @@ def _touching_lines(out: list[RegionLayout], labels: np.ndarray) -> list[tuple[i
                         continue
                     up, low = sorted((ln, other), key=lambda q: q.baseline_at(cx))
                     foot, top = up.baseline_at(cx), low.baseline_at(cx) - low.x_height
-                    # both letter bodies lie in the piece
-                    if not (foot < top and y0 <= foot - 0.8 * up.x_height and y1 >= top + 0.8 * low.x_height):
+                    # both letter bodies lie in the piece, or one and an exponent
+                    # (index) of the other line
+                    whole = y0 <= foot - 0.8 * up.x_height, y1 >= top + 0.8 * low.x_height
+                    if not (foot < top and any(whole) and y0 < foot and y1 > top):
                         continue
                     # it is no taller than letters are (an integral), and the
                     # lines are a line spacing apart (a limit is nearer)
@@ -4375,6 +4422,10 @@ def _touching_lines(out: list[RegionLayout], labels: np.ndarray) -> list[tuple[i
                         rows = np.arange(int(np.ceil(foot)), int(top) + 1)
                         ink = crop[rows - y0].sum(axis=1)
                         if ink.min() > xh / 2:
+                            continue
+                        # an exponent is no whole letter: it only touches, far
+                        # thinner than the strokes of the two signs
+                        if not all(whole) and 2 * ink.min() >= np.percentile(crop.sum(axis=1), 10):
                             continue
                         # the thinnest rows: cut in their middle
                         thin = rows[ink == ink.min()]

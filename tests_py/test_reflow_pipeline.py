@@ -1874,6 +1874,68 @@ def test_lone_letters_of_a_centred_row_are_one_heading():
     assert _spaced_rows(head, boxes, letter, (0, 1020), pm) == head
 
 
+def test_a_formula_makes_room_for_its_number():
+    from page_segmentation.reflow import reflow
+    from page_segmentation.textlayout import PageLayout, RegionLayout
+    import inspect
+
+    def place(width):
+        regions = [RegionLayout((100, 100, 100 + width, 140), "formula", 1.0, False),
+                   RegionLayout((880, 100, 940, 140), "formula_number", 1.0, False)]
+        fields = inspect.signature(PageLayout).parameters
+        known = dict(regions=regions, order=[0, 1], width=1000, height=1000)
+        layout = PageLayout(**{k: known.get(k) for k in fields if k in known or fields[k].default is inspect._empty})
+        a, b = reflow(layout, 500, 1.0, margin=0).placements
+        return a.dst, b.dst
+
+    formula, number = place(400)  # it fits beside the number when it moves left
+    assert number[1] < formula[3] and formula[2] <= number[0] and formula[2] - formula[0] == 400
+    formula, number = place(470)  # a little smaller nobody sees
+    assert number[1] < formula[3] and formula[2] <= number[0] and formula[2] - formula[0] > 470 / 1.1 - 1
+    formula, number = place(500)  # far too wide: the number goes below
+    assert number[1] >= formula[3] and formula[2] - formula[0] == 500
+
+
+def test_an_equals_sign_is_no_fraction_bar():
+    from page_segmentation.metrics import PageMetrics
+    from page_segmentation.textlayout import _rejoin_fraction_parts
+    import inspect
+
+    fields = {k: 0.0 for k in inspect.signature(PageMetrics).parameters}
+    fields.update(char_lo=12.0, char_h=20.0, char_hi=30.0, letter_gap=5.0, word_gap_hi=30.0, pitch=40.0)
+    pm = PageMetrics(**fields)
+    above = [(0, 0, 20, 20), (110, 0, 130, 20), (300, 0, 320, 20)]
+    below = [(0, 30, 20, 60), (105, 38, 135, 41), (105, 46, 135, 49), (300, 30, 320, 60)]
+    boxes = np.array(above + below)
+    lines = _rejoin_fraction_parts([[0, 1, 2], [3, 4, 5, 6]], boxes, pm)
+    assert sorted(map(sorted, lines)) == [[0, 1, 2], [3, 4, 5, 6]]
+    # with a letter under it the bar is a fraction's, and takes its numerator
+    boxes[5] = (110, 44, 130, 64)
+    lines = _rejoin_fraction_parts([[0, 1, 2], [3, 4, 5, 6]], boxes, pm)
+    assert sorted(map(sorted, lines)) == [[0, 2], [1, 3, 4, 5, 6]]
+
+
+def test_a_caption_under_a_rule_is_the_start_of_a_footnote():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _text_to_footnotes
+
+    def line(y, spans):
+        words = [Word((x0, y, x1, y + 20), [Glyph((x0, y, x1, y + 20), [x0])]) for x0, x1 in spans]
+        return Line((spans[0][0], y, spans[-1][1], y + 20), (0.0, y + 20.0), 12.0, words)
+
+    def text(kind, *lines):
+        box = (min(l.box[0] for l in lines), lines[0].box[1], max(l.box[2] for l in lines), lines[-1].box[3])
+        return RegionLayout(box, kind, 1.0, True, list(lines), 30.0)
+
+    out = [text("text", line(0, [(0, 100), (120, 400)]), line(30, [(0, 100), (120, 400)])),
+           RegionLayout((0, 80, 150, 83), "image", 1.0, False),
+           text("figure_title", line(100, [(20, 40), (60, 100)])),  # ends inside the second word
+           text("text", line(100, [(102, 150), (170, 250), (270, 400)]), line(130, [(0, 100)]))]
+    _text_to_footnotes(out)
+    notes = [r for r in out if r.kind == "footnote"]
+    assert len(notes) == 1 and len(notes[0].lines) == 2
+    assert [w.box[::2] for w in notes[0].lines[0].words] == [(20, 40), (60, 150), (170, 250), (270, 400)]
+
+
 def test_letters_of_a_larger_font_are_no_drawing():
     from page_segmentation.metrics import PageMetrics
     from page_segmentation.textlayout import _larger_letters

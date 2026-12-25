@@ -16,7 +16,7 @@ Coordinates of the result are pixels of the output page of width
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -825,6 +825,14 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
                 # beside its formula when there is room, else below it; at the edge
                 w, h = max(1, int(round(w))), max(1, int(round(h)))
                 dx = m + avail - w
+                bx0, by0, bx1, by1 = before.dst
+                room = dx - page_space * zoom - m
+                k = min(1.0, room / (bx1 - bx0))
+                # a centred formula makes room: it moves left, and shrinks when nobody sees it
+                if bx1 > m + room and layout.regions[before.region].kind == "formula" and 1.1 * k >= 1:
+                    bw, bh = int((bx1 - bx0) * k), max(1, int(round((by1 - by0) * k)))
+                    bx0 = int(m + room) - bw
+                    before = placements[-1] = replace(before, dst=(bx0, by0, bx0 + bw, by0 + bh))
                 if before.dst[2] + page_space * zoom <= dx:
                     y = float(before.dst[3])
                     top = (before.dst[1] + before.dst[3] - h) // 2

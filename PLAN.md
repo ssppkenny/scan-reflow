@@ -502,6 +502,12 @@ Next, in this order:
     heading found in halves is one line, a running head is not; pictures side by side that overlap are one; the hyphen
     of a doubled word stays ("синее-синее"). archimedes1: lost ink 14 per 100 pages (first run 31). Left there: 110 (text
     after its picture), small drawings on 44, 98, 109. Next: first run of littlewood1990 on this commit, score first.
+41a. (done 2026-12-25) First run of littlewood1990 on 40e1bb2: lost ink 30 per 100 pages (reports/first_runs/), mostly dirt.
+    Fixed since: a formula moves left (and shrinks by at most 10 %) so that its number stands beside it; "=" is no fraction
+    bar (it took letters of the neighbour line, about 50 pages); a "+" between letters is no part of a rule below it; an
+    exponent touched by the tail above it is parted; a "caption" right under a rule is a footnote; display formulas above
+    footnotes. Left: kolmogorov 126 (two "f"), 66 (union sign), Journey 138 (bar over OD). Next: dirt at the text's edge,
+    hyphens left inside words, "- 53 -" page numbers in the text.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
