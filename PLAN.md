@@ -516,6 +516,10 @@ Next, in this order:
     between the lines) is removed before the layout analysis. Ten pages of littlewood1990 (lost 42 -> 26, neighbours
     72 -> 35), no page of the other seven books. Left: letters under solid black (105), some grains (121).
     Next: wrong word breaks ("uvelichivae-t"), split numbers ("1 ,942"); archimedes1 228 (small table).
+41d. (done 2026-12-25) Word breaks: a word with as many glyphs as letters is counted only when each glyph has its
+    letter's width (two letters can touch while another is broken), and a letter the reader saw as one whole glyph is
+    that glyph ("uvelichivae-t"). Numbers parted after a "1" ("1 ,942", "1 1") are joined: about 150 in the eight books.
+    Next: archimedes1 228 (small table), numerators and brackets lost in littlewood1990 (85, 88, 112, 113, 133, 139).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

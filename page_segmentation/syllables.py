@@ -235,6 +235,16 @@ def _matched(read, word: Word, x_height: float, learned) -> list[int | None] | N
     return places
 
 
+def _fits(read, word: Word, x_height: float, learned) -> bool:
+    """Has each glyph the width of its letter? A word can have as many glyphs
+    as letters by accident: two touch and another one is broken."""
+    if learned is None:
+        return True
+    widths, usual, _ = learned
+    return all(2 * abs((g.box[2] - g.box[0]) / x_height - widths.get(c, usual)) <= usual
+               for (c, _), g in zip(read, word.glyphs))
+
+
 def _part_letters(word: Word, left, right, labels: np.ndarray, x_height: float) -> bool:
     """Cut the glyph that holds two touching letters between them, where
     their ink is thin; False when it is no thin joint."""
@@ -282,6 +292,7 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
         return [characters[i] for i in k[np.argsort(cx[k])]]
 
     matched: dict[int, int | None] = {}  # id of a letter read -> glyphs up to its end
+    as_read: dict[int, tuple] = {}  # id of a letter -> its box as the reader gave it
     alive = []  # those letters: an id is only good while its object lives
 
     learned = _letter_widths((read_in(w), w, ln.x_height) for r in layout.regions if r.is_text
@@ -292,12 +303,17 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
         the number of glyphs before the first one (None unless every character
         has its own glyph)."""
         got = read_in(word)
-        places = _matched(got, word, x_height, learned) if len(got) != len(word.glyphs) else None
+        counted = len(got) == len(word.glyphs)
+        places = None if counted and _fits(got, word, x_height, learned) else _matched(got, word, x_height, learned)
+        counted &= places is None
+        own = got
         got = _placed(got, word, x_height, learned) or got
+        alive.append((own, got))
+        as_read.update({id(c): o[1] for c, o in zip(got, own)})
         if places is not None:  # each letter remembers how many glyphs end with it
             alive.append(got[:])
             matched.update({id(c): k for c, k in zip(got, places[1:])})
-        skipped = 0 if len(got) == len(word.glyphs) else None
+        skipped = 0 if counted else None
         # punctuation around the word
         while got and not got[0][0].isalpha():
             got.pop(0)
@@ -373,8 +389,22 @@ def set_breaks(layout: PageLayout, characters, labels: np.ndarray | None = None)
                             pair = p[i - start - 1][1], p[i - start][1]
                             if not _overlapping(*pair) and _gap_at(word, *pair) is None:
                                 _part_letters(word, *pair, labels, ln.x_height)
-                    count += broken_at([None if _overlapping(p[i - start - 1][1], p[i - start][1])
-                                        else _gap_at(word, p[i - start - 1][1], p[i - start][1]) for i in here])
+
+                    def gap_at(i):
+                        """The glyphs before the gap between letters i - 1 and i of the word."""
+                        a, b = p[i - 1][1], p[i][1]
+                        k = None if _overlapping(a, b) else _gap_at(word, a, b)
+                        if k is None:
+                            return None
+                        # a letter the reader saw as one whole glyph is that glyph
+                        for j, g in seen:
+                            if (k > g - (j - i > 0)) if i <= j else k <= g:
+                                return None
+                        return k
+
+                    seen = [(j, g) for j, c in enumerate(p) for g, q in enumerate(word.glyphs)
+                            if max(abs(as_read[id(c)][0] - q.box[0]), abs(as_read[id(c)][2] - q.box[2])) <= 1]
+                    count += broken_at([gap_at(i - start) for i in here])
                     start += len(p)
             halves = halves_next if cut else None
     return count

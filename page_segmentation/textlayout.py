@@ -3005,6 +3005,42 @@ def _join_letter_spaced(words: list[list[Glyph]], gaps: list[float], fence: floa
     return out
 
 
+def _join_numbers(words: list[list[Glyph]], gaps: list[float], space: float, base,
+                  x_height: float) -> tuple[list[list[Glyph]], list[float]]:
+    """Join the digits of a number that a "1" parts: it is as wide as the other
+    digits but its ink is narrow ("1 ,942", "1 1"). The gap after it is smaller
+    than the word spaces: `space` is their lower fence relative to the median
+    one of a line, `gaps` those of this line."""
+    if len(gaps) < 3:  # no usual word space to compare with
+        return words, gaps
+
+    def one(g):
+        x0, y0, x1, y1 = g.box
+        # (one piece of ink: an "i" has its dot)
+        return (len(g.components) == 1 and y1 - y0 > 1.2 * x_height and 2 * (x1 - x0) < y1 - y0
+                and abs(y1 - (base[0] * (x0 + x1) / 2 + base[1])) < x_height / 4)
+
+    def number(w):
+        """Does `w` end with digits, that is not with a word ("of", "all")?"""
+        for g in reversed(w):
+            height = g.box[3] - g.box[1]
+            if height <= 1.2 * x_height:
+                return height < 0.8 * x_height  # a sign before the number, no letter
+        return True
+
+    limit = space * float(np.median(gaps))
+    out, left = [list(words[0])], []
+    for w, gap in zip(words[1:], gaps):
+        if gap < limit and one(out[-1][-1]) and number(out[-1]) and (
+                one(w[0]) or len(w) > 1 and _mark_kind(w[0], base, x_height) == "low"
+                and _mark_kind(w[1], base, x_height) is None):
+            out[-1].extend(w)
+        else:
+            out.append(list(w))
+            left.append(gap)
+    return out, left
+
+
 def _mark_kind(g: Glyph, base, x_height: float) -> str | None:
     """"low" (full stop, comma), "high" (quote, footnote mark) or "stacked"
     (";", ":", "?", "!": a dot or comma on the base line, ink above it)."""
@@ -4749,6 +4785,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
 
         def make_line(glyphs, gb, base, xh, gaps):
             words, word_gaps = split_words(glyphs, gaps, rel * xh)
+            words, word_gaps = _join_numbers(words, word_gaps, spaced_fence, base, xh)
             words = _join_punctuation(_join_letter_spaced(words, word_gaps, spaced_fence, xh), base, xh, boxes, labels)
             wl = [Word(_union([g.box for g in ws]), ws) for ws in words]
             if len(words) == 1 and base[0] != 0.0:

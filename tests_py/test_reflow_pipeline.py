@@ -2289,3 +2289,46 @@ def test_a_word_of_three_pieces_keeps_its_hyphens():
     words = {"one": 5, "to": 5, "mathematical": 3, "physico": 1}
     assert is_own_hyphen("one", "to-one", words) and is_own_hyphen("one-to", "one", words)
     assert not is_own_hyphen("physico-mathe", "matical", words)
+
+
+def test_touching_and_broken_letters_that_even_out_are_not_counted():
+    from page_segmentation.syllables import available, set_breaks
+
+    if not available():
+        pytest.skip("tesseract or pyphen missing")
+    layout = _spelled([[10, 10], [4]])
+    line = layout.regions[0].lines[0]
+    chars = []
+    for word in line.words:
+        chars += [(ch, tuple(g.box)) for ch, g in zip("вычисление", word.glyphs)]
+    word = line.words[1]
+    Glyph, b = type(word.glyphs[0]), [g.box for g in word.glyphs]
+    # "ыч" touch and the last "е" is broken: ten glyphs for ten letters
+    x0, y0, x1, y1 = b[9]
+    word.glyphs[:] = ([Glyph(b[0], [0]), Glyph((b[1][0], y0, b[2][2], y1), [1, 2])]
+                      + [Glyph(q, [k]) for k, q in enumerate(b[3:9], 3)]
+                      + [Glyph((x0, y0, x0 + 4, y1), [9]), Glyph((x0 + 6, y0, x1, y1), [10])])
+    set_breaks(layout, chars)
+    assert line.words[0].breaks == (2, 5, 7)  # вы-чис-ле-ние
+    assert word.breaks == (4, 6)  # not between "ы" and "ч", the others one glyph earlier
+
+
+def test_a_number_stays_whole_after_its_narrow_one():
+    from page_segmentation.textlayout import Glyph, _join_numbers
+
+    def digit(x, w=12):
+        return Glyph((x, 70, x + w, 100), [0])
+
+    def join(words, gaps):
+        got, left = _join_numbers(words, gaps, 0.8, (0.0, 100.0), 20.0)
+        assert len(left) == len(got) - 1
+        return [len(w) for w in got]
+
+    one, comma = digit(0), Glyph((20, 95, 26, 107), [0])
+    word = [Glyph((x, 80, x + 18, 100), [0]) for x in (0, 22, 44)]
+    assert join([word, [one], [comma, digit(30, 18)], word, word], [20, 9, 20, 21]) == [3, 3, 3, 3]  # "1 ,9"
+    assert join([word, [one], [digit(21)], word, word], [20, 9, 20, 21]) == [3, 2, 3, 3]  # "1 1"
+    assert join([word, [one], [digit(33)], word, word], [20, 19, 20, 21]) == [3, 1, 1, 3, 3]  # two numbers
+    assert join([word, word, word, word], [20, 9, 20]) == [3, 3, 3, 3]  # no digit "1"
+    of = [Glyph((0, 80, 18, 100), [0]), digit(20)]
+    assert join([word, of, [digit(41)], word, word], [20, 14, 20, 21]) == [3, 2, 1, 3, 3]  # "of l"
