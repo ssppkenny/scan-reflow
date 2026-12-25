@@ -512,6 +512,10 @@ Next, in this order:
     "funk- cii"), worn hyphens standing high count, specks in the margin are no words, page numbers between dashes are
     page numbers, the copied hyphen is the most usual one. Next: the shadow of the fold in littlewood1990 (91, 95, 105,
     107, 113, 121), which swallows first letters; then word breaks and split numbers; archimedes1 228 (small table).
+41c. (done 2026-12-25) `page_segmentation/shadow.py`: the shadow of the fold (a strip of grains beside the text, seen
+    between the lines) is removed before the layout analysis. Ten pages of littlewood1990 (lost 42 -> 26, neighbours
+    72 -> 35), no page of the other seven books. Left: letters under solid black (105), some grains (121).
+    Next: wrong word breaks ("uvelichivae-t"), split numbers ("1 ,942"); archimedes1 228 (small table).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
