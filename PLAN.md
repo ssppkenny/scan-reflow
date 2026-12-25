@@ -536,6 +536,11 @@ Next, in this order:
     lines at most the usual distance of its lines (65 pages had clearly too much space, none got longer).
     Known: words jumping off the baseline where printed lines bend (pages 37, 79, 92, 101), hyphens left inside words
     (27, 58), the big first letter of a chapter stands on its own row (5, 10, 163). Next: Android trial.
+41h. (done 2026-12-25) Android trial (`android/README.md`), runs on the user's Pixel 9a: DjVuLibre and Tesseract built with
+    mobile-forge and called through ctypes (identical pages and letters to the Mac's), hyphenation at syllables as on the
+    desktop (Russian and English), next two pages prepared ahead. First timings: start 0.2 s, open a book 4.5 s (5 sample
+    pages for the orientation), a title page 3.6 s, a prepared page 0.2 s; about 800 MB of memory. Next: timings of full
+    text pages, memory, faster opening, the user's impressions.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

@@ -28,3 +28,8 @@ document_layout/
 problems.txt
 reports/*/
 models/words/
+models/tessdata/
+
+# Android trial: staged sources and build output (android/build.sh)
+android/build/
+android/wheels/

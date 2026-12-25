@@ -22,6 +22,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from page_segmentation import tesseract_native
 from page_segmentation.textlayout import PageLayout, Word
 
 __all__ = ["available", "read_characters", "set_breaks"]
@@ -44,11 +45,14 @@ def available() -> bool:
         import pyphen  # noqa: F401
     except ImportError:
         return False
-    return shutil.which("tesseract") is not None
+    return shutil.which("tesseract") is not None or tesseract_native.available(TESSERACT_LANGUAGES)
 
 
 def read_characters(gray: np.ndarray) -> list[tuple[str, tuple[int, int, int, int]]]:
-    """The characters of a page with their boxes (empty when reading fails)."""
+    """The characters of a page with their boxes (empty when reading fails).
+    Without the ``tesseract`` program (on the phone) its library is called."""
+    if shutil.which("tesseract") is None:
+        return _characters(tesseract_native.hocr(gray, TESSERACT_LANGUAGES))
     ok, png = cv2.imencode(".png", gray)
     if not ok:
         return []
@@ -57,8 +61,11 @@ def read_characters(gray: np.ndarray) -> list[tuple[str, tuple[int, int, int, in
                           env={**os.environ, "OMP_THREAD_LIMIT": "1"})
     if done.returncode != 0:
         return []
-    return [(html.unescape(m[4]), tuple(int(v) for v in m[:4]))
-            for m in _CHAR.findall(done.stdout.decode("utf-8", "replace"))]
+    return _characters(done.stdout.decode("utf-8", "replace"))
+
+
+def _characters(hocr: str) -> list[tuple[str, tuple[int, int, int, int]]]:
+    return [(html.unescape(m[4]), tuple(int(v) for v in m[:4])) for m in _CHAR.findall(hocr)]
 
 
 @lru_cache(maxsize=None)

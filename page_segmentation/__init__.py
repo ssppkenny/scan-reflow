@@ -18,14 +18,6 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-try:
-    import enclosure_py
-except ImportError as exc:  # pragma: no cover - build-time state
-    raise ImportError(
-        "enclosure_py is not installed; build it first with "
-        "`pixi run maturin develop --manifest-path crates/enclosure-py/Cargo.toml`"
-    ) from exc
-
 __all__ = [
     "StraightenResult",
     "rectangles_from_components",
@@ -80,6 +72,13 @@ def filter_enclosed(
     later duplicate is removed.
     """
     enclosed: set[int] = set()
+    try:  # only needed here; the phone app does without it
+        import enclosure_py
+    except ImportError as exc:  # pragma: no cover - build-time state
+        raise ImportError(
+            "enclosure_py is not installed; build it first with "
+            "`pixi run maturin develop --manifest-path crates/enclosure-py/Cargo.toml`"
+        ) from exc
     for _outer, inner in enclosure_py.find_enclosures(list(rectangles)):
         enclosed.add(inner)
     return [i for i in range(len(rectangles)) if i not in enclosed]

@@ -23,6 +23,10 @@ check-order = "python tools/check_order.py"
 check-all = "python tools/check_all.py"
 # Layout model for the app (PP-DocLayout-S ONNX, Apache-2.0), checksum-verified
 get-model = "mkdir -p models/pp_doclayout_s && curl -fsSL -o models/pp_doclayout_s/pp_doclayout_s.onnx https://huggingface.co/stefanj0/PP-DocLayout-S-ONNX/resolve/main/pp_doclayout_s.onnx && echo '33688dbee1c23e34b81777e97cb428eb40f24b242c02b5f623484959e830aec8  models/pp_doclayout_s/pp_doclayout_s.onnx' | shasum -a 256 -c"
+# Tesseract language data for the Android app (tessdata_fast, Apache-2.0), checksum-verified
+get-tessdata = "mkdir -p models/tessdata && cd models/tessdata && for l in rus eng; do curl -fsSL -o $l.traineddata https://github.com/tesseract-ocr/tessdata_fast/raw/4.1.0/$l.traineddata; done && echo 'e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225  rus.traineddata' | shasum -a 256 -c && echo '7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2  eng.traineddata' | shasum -a 256 -c"
+# Android trial app: needs the wheels described in android/README.md in android/wheels
+build-android = "bash android/build.sh android/wheels"
 # Build the djvulibre-python Cython binding against the conda djvulibre
 # 3.5.28 (headers/pkg-config live in the env's lib/pkgconfig, which pixi
 # does not put on PKG_CONFIG_PATH). Needs network access to PyPI, so run
@@ -46,3 +50,4 @@ pyphen = ">=0.19.0,<0.20"
 
 [pypi-dependencies]
 flet-desktop = "==1.1.4"
+flet-cli = "==1.1.4"

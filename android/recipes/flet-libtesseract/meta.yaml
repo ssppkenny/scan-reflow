@@ -1,0 +1,19 @@
+{% set version = "5.5.6" %}
+
+package:
+  name: flet-libtesseract
+  version: '{{ version }}'
+  platforms: [android]
+
+source:
+  url: https://github.com/tesseract-ocr/tesseract/archive/refs/tags/{{ version }}.tar.gz
+
+build:
+  number: 1
+
+requirements:
+  build:
+    - cmake
+
+about:
+  license: Apache-2.0 AND BSD-2-Clause

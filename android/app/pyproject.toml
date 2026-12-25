@@ -1,0 +1,26 @@
+[project]
+name = "scan-reflow"
+version = "0.1.0"
+description = "Reads scanned DjVu books on a phone: the page is reflowed to the screen"
+requires-python = ">=3.14"
+dependencies = [
+    "flet==1.1.4",
+    "numpy",
+    "opencv-python-headless",
+    "onnxruntime",
+    "pyphen",
+    "flet-libdjvulibre",
+    "flet-libtesseract",
+]
+
+[tool.flet]
+org = "io.github.ssppkenny"
+product = "Scan Reflow"
+artifact = "scan-reflow"
+
+[tool.flet.app]
+path = "."
+
+[tool.flet.android]
+# packages that read their own files through a real path
+extract_packages = ["cv2", "pyphen", "page_segmentation", "models"]

@@ -1,0 +1,15 @@
+{% set version = "3.5.29" %}
+
+package:
+  name: flet-libdjvulibre
+  version: '{{ version }}'
+  platforms: [android]
+
+source:
+  url: https://downloads.sourceforge.net/project/djvu/DjVuLibre/{{ version }}/djvulibre-{{ version }}.tar.gz
+
+build:
+  number: 1
+
+about:
+  license: GPL-2.0-or-later
