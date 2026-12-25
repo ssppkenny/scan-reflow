@@ -35,6 +35,9 @@ def strips(image, limit: int = STRIP):
         y = e
 
 
+FEWEST = 8  # the largest text: a row is this many x-heights wide, about as many letters
+
+
 class Reader:
     """Book, page cache and timings; no user interface."""
 
@@ -74,9 +77,11 @@ class Reader:
         with self.lock:
             self.session.set_language(language)
 
-    def page(self, i: int, columns: float) -> tuple[list[bytes], dict]:
-        """PNG strips of page `i`; `columns`: screen width as part of the page width."""
+    def page(self, i: int, columns: float) -> tuple[list[bytes], dict, float]:
+        """PNG strips of page `i`, the timings, and the least useful `columns`:
+        the screen's width as part of the page's."""
         import cv2
+        import numpy as np
 
         with self.lock:
             s, times = self.session, {}
@@ -90,14 +95,17 @@ class Reader:
             s._find_syllables(a)
             times["letters"] = time.perf_counter() - t
             t = time.perf_counter()
-            image = s.reflow(a, max(200, int(a.image.shape[1] * columns)), 1.0)[1]
+            wide = a.image.shape[1]
+            sizes = [ln.x_height for r in a.layout.regions for ln in r.lines for _ in ln.words]
+            least = min(1.0, FEWEST * float(np.median(sizes)) / wide) if sizes else 0.25
+            image = s.reflow(a, max(1, int(wide * max(columns, least))), 1.0)[1]
             times["reflow"] = time.perf_counter() - t
         if image.ndim == 3:
             image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         t = time.perf_counter()
         out = [cv2.imencode(".png", p)[1].tobytes() for p in strips(image)]
         times["png"] = time.perf_counter() - t
-        return out, times
+        return out, times, least
 
 
 DATA = os.environ.get("FLET_APP_STORAGE_DATA", HERE)  # kept when the app is updated
@@ -151,7 +159,7 @@ def main(page: ft.Page):
     page.bgcolor = ft.Colors.WHITE
     page.theme_mode = ft.ThemeMode.LIGHT
 
-    state = {"reader": None, "index": 0, "columns": 0.5, "ticket": 0, "path": ""}
+    state = {"reader": None, "index": 0, "columns": 0.5, "least": 0.0, "ticket": 0, "path": ""}
     shelf = Shelf()
     text = ft.ListView(expand=True, spacing=0, padding=0)
     info = ft.Text("Starting…", size=11, color=ft.Colors.GREY_700)
@@ -186,7 +194,7 @@ def main(page: ft.Page):
 
         def work():
             t = time.perf_counter()
-            images, times = reader.page(i, state["columns"])
+            images, times, state["least"] = reader.page(i, state["columns"])
             total = time.perf_counter() - t
             if ticket != state["ticket"]:
                 return  # the reader has turned on
@@ -200,7 +208,7 @@ def main(page: ft.Page):
             for k in (i + 1, i + 2):  # the next pages are ready when asked for
                 if k < n and ticket == state["ticket"]:
                     t = time.perf_counter()
-                    _, times = reader.page(k, state["columns"])
+                    _, times, _ = reader.page(k, state["columns"])
                     log(f"ahead, page {k + 1}: {time.perf_counter() - t:.2f} s ("
                         + ", ".join(f"{name} {v:.2f}" for name, v in times.items()) + ")")
 
@@ -220,6 +228,7 @@ def main(page: ft.Page):
                 return
             shelf.note(path, turns=turns)
             log(f"opened {os.path.basename(path)} in {seconds:.2f} s")
+            state["columns"] = known.get("columns", 0.5)
             show(known.get("page", 0))
 
         page.run_thread(guarded(work))
@@ -272,7 +281,14 @@ def main(page: ft.Page):
             width=320, height=480, content=ft.ListView(tiles, spacing=0))))
 
     def zoom(factor: float):
-        state["columns"] = min(1.0, max(0.25, state["columns"] / factor))
+        before = state["columns"]
+        # (a page of larger letters may have been shown less enlarged than asked for)
+        state["columns"] = min(1.0, max(state["least"], max(before, state["least"]) / factor))
+        if state["columns"] == before:
+            say("The text cannot get larger." if factor > 1 else "The text cannot get smaller.")
+            return
+        if state["path"]:
+            shelf.note(state["path"], columns=state["columns"])
         show(state["index"])
 
     page.add(ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
