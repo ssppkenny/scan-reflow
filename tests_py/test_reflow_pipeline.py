@@ -1936,6 +1936,53 @@ def test_a_caption_under_a_rule_is_the_start_of_a_footnote():
     assert [w.box[::2] for w in notes[0].lines[0].words] == [(20, 40), (60, 150), (170, 250), (270, 400)]
 
 
+def test_a_speck_after_a_hyphen_is_dropped():
+    from page_segmentation.reflow import ends_with_hyphen
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _specks_after_hyphens
+
+    def line(*words):
+        ws = [Word((w[0][0], min(b[1] for b in w), w[-1][2], max(b[3] for b in w)), [Glyph(b, [0]) for b in w])
+              for w in words]
+        return Line((ws[0].box[0], 0, ws[-1].box[2], 20), (0.0, 20.0), 20.0, ws)
+
+    word = [(0, 0, 18, 20), (20, 0, 38, 20), (40, 8, 50, 12)]
+    end = line([(0, 0, 18, 20)])
+    out = [RegionLayout((0, 0, 100, 60), "text", 1.0, True,
+                        [line(word + [(53, 7, 56, 10)]), line(word, [(60, 2, 64, 5)]),
+                         line(word + [(52, 0, 70, 20)]), end])]
+    _specks_after_hyphens(out)
+    assert [ends_with_hyphen(ln) for ln in out[0].lines] == [True, True, False, False]
+    assert [len(ln.words) for ln in out[0].lines] == [1, 1, 1, 1]
+    assert len(out[0].lines[2].words[0].glyphs) == 4  # "3-y": a letter is no speck
+
+
+def test_dirt_beside_the_text_is_dropped():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _specks_beside_text
+
+    def line(y, *boxes):
+        ws = [Word((x0, y, x1, y + h), [Glyph((x0, y, x1, y + h), [0])]) for x0, x1, h in boxes]
+        return Line((ws[0].box[0], y, ws[-1].box[2], y + 20), (0.0, y + 20.0), 20.0, ws)
+
+    full = [(20, 60, 20), (80, 200, 20)]
+    lines = [line(0, *full), line(30, *full), line(60, (4, 8, 4), *full), line(90, *full, (215, 219, 4)),
+             line(120, (20, 60, 20), (70, 74, 4)),  # a mark inside the column stays
+             line(150, (20, 60, 20), (196, 200, 4), (216, 220, 4))]  # so does a row of dots
+    out = [RegionLayout((4, 0, 220, 170), "text", 1.0, True, lines)]
+    _specks_beside_text(out)
+    assert [len(ln.words) for ln in out[0].lines] == [2, 2, 2, 2, 2, 3]
+    assert out[0].lines[2].box[0] == 20
+
+
+def test_a_page_number_between_dashes():
+    from page_segmentation.textlayout import Glyph, _is_page_number
+
+    def glyphs(*boxes):
+        return [Glyph(b, [0]) for b in boxes]
+
+    assert _is_page_number(glyphs((0, 14, 30, 18), (45, 0, 60, 30), (62, 0, 78, 30), (92, 14, 122, 18)), 20.0)
+    assert not _is_page_number(glyphs((0, 14, 30, 18), (45, 0, 60, 30), (62, 10, 78, 30), (92, 14, 122, 18)), 20.0)
+
+
 def test_letters_of_a_larger_font_are_no_drawing():
     from page_segmentation.metrics import PageMetrics
     from page_segmentation.textlayout import _larger_letters

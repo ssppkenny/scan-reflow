@@ -508,6 +508,10 @@ Next, in this order:
     exponent touched by the tail above it is parted; a "caption" right under a rule is a footnote; display formulas above
     footnotes. Left: kolmogorov 126 (two "f"), 66 (union sign), Journey 138 (bar over OD). Next: dirt at the text's edge,
     hyphens left inside words, "- 53 -" page numbers in the text.
+41b. (done 2026-12-25) Traces of ink behind a hyphen at a line end no longer hide it (about 70 pages of kolmogorov,
+    "funk- cii"), worn hyphens standing high count, specks in the margin are no words, page numbers between dashes are
+    page numbers, the copied hyphen is the most usual one. Next: the shadow of the fold in littlewood1990 (91, 95, 105,
+    107, 113, 121), which swallows first letters; then word breaks and split numbers; archimedes1 228 (small table).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

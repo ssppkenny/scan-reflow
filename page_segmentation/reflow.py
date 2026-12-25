@@ -264,10 +264,11 @@ def ends_with_hyphen(line: Line) -> bool:
     if not (h < w < line.x_height):
         return False
     base = line.baseline_at((x0 + x1) / 2)
-    if not 0.25 <= (base - (y0 + y1) / 2) / line.x_height <= 0.75:
-        return False
-    if w > 1.5 * h:
+    height = (base - (y0 + y1) / 2) / line.x_height
+    if w > 1.5 * h and 0.25 <= height < 0.9:  # (a worn letter can stand high; an index' minus is higher)
         return True
+    if not 0.25 <= height <= 0.75:
+        return False
     before = line.words[-1].glyphs[-2].box
     if 2 * (min(x1, before[2]) - max(x0, before[0])) > min(w, before[2] - before[0]):
         return False
@@ -302,20 +303,25 @@ def _split_item(it: tuple, n: int) -> tuple[tuple, tuple]:
 
 
 def _printed_hyphen(layout: PageLayout, ri: int) -> tuple | None:
-    """A hyphen printed on the page, as an item of :func:`_fill_rows`: one of
-    region `ri`, else the one from the line nearest in letter size."""
+    """A hyphen printed on the page, as an item of :func:`_fill_rows`: of the
+    hyphens in letters of the size of region `ri` (nearest to it, if there are
+    none) the most usual one: not a worn one, or one with dirt on it."""
     size = float(np.median([ln.x_height for ln in layout.regions[ri].lines]))
-    best = None
+    found = []
     for rj, r in enumerate(layout.regions):
         for li, ln in enumerate(r.lines):
             if r.is_text and ends_with_hyphen(ln):
-                key = (rj != ri, abs(ln.x_height - size))
-                if best is None or key < best[0]:
-                    wi = len(ln.words) - 1
-                    k = len(ln.words[wi].glyphs)
-                    g = ln.words[wi].glyphs[-1]
-                    best = (key, (rj, li, wi, Word(g.box, [g]), ln, False, (k - 1, k)))
-    return best[1] if best else None
+                wi = len(ln.words) - 1
+                k = len(ln.words[wi].glyphs)
+                g = ln.words[wi].glyphs[-1]
+                found.append((abs(ln.x_height - size), rj != ri, (rj, li, wi, Word(g.box, [g]), ln, False, (k - 1, k))))
+    if not found:
+        return None
+    near = max(min(f[0] for f in found), 0.1 * size)
+    found = [f for f in found if f[0] <= near]
+    shape = np.array([(f[2][3].box[2] - f[2][3].box[0], f[2][3].box[3] - f[2][3].box[1]) for f in found], dtype=float)
+    off = np.abs(shape - np.median(shape, axis=0)).sum(axis=1)
+    return min(zip(off, found), key=lambda f: (f[0], f[1][1], f[1][0]))[1][2]
 
 
 def _letter_gap(lines: list[Line]) -> float:

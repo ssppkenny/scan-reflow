@@ -3158,10 +3158,23 @@ def _furniture_to_text(out: list, height: int) -> None:
     out.extend(more)
 
 
+def _between_dashes(glyphs: list[Glyph]) -> list[Glyph]:
+    """The glyphs between a first and a last dash ("- 53 -"), if there are these."""
+    tall = max((g.box[3] - g.box[1] for g in glyphs), default=0)
+
+    def dash(g):
+        w, h = g.box[2] - g.box[0], g.box[3] - g.box[1]
+        return w > 2 * h and 3 * h < tall and w > tall / 2
+
+    row = sorted(glyphs, key=lambda g: g.box[0])
+    return row[1:-1] if len(row) > 2 and dash(row[0]) and dash(row[-1]) else []
+
+
 def _is_page_number(glyphs: list[Glyph], x_height: float) -> bool:
     """One to four glyphs on one line, all of one height, taller than "x"
-    (specks beside them do not count)."""
+    (specks beside them do not count), also between two dashes ("- 53 -")."""
     tall = max((g.box[3] - g.box[1] for g in glyphs), default=0)
+    glyphs = _between_dashes(glyphs) or glyphs
     glyphs = [g for g in glyphs if 4 * max(g.box[3] - g.box[1], g.box[2] - g.box[0]) > tall]
     if not 1 <= len(glyphs) <= 4:
         return False
@@ -3250,8 +3263,16 @@ def _text_to_furniture(out: list) -> None:
                 out[row[0]] = furniture(r, [foot], "number")
                 out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
                 return
-        if r is not None and r.kind == "text" and len(r.lines) == 1 and len(r.lines[0].words) == 1 \
-                and _is_page_number(r.lines[0].words[0].glyphs, x_height):
+        if r is not None and r.kind in ("text", "footnote") and len(r.lines) > 1:
+            # boxed with the text above it: only between dashes it is surely no text
+            foot, rest = r.lines[-1], r.lines[:-1]
+            glyphs = [g for w in foot.words for g in w.glyphs]
+            if _between_dashes(glyphs) and _is_page_number(glyphs, x_height):
+                out[row[0]] = furniture(r, [foot], "number")
+                out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
+                return
+        if r is not None and r.kind in ("text", "figure_title") and len(r.lines) == 1 and len(r.lines[0].words) in (1, 3) \
+                and _is_page_number([g for w in r.lines[0].words for g in w.glyphs], x_height):
             out[row[0]] = furniture(r, r.lines, "number")
 
 
@@ -4363,6 +4384,66 @@ def _repeated_signs(out: list[RegionLayout], labels: np.ndarray) -> None:
         ln.words[0].repeated = nb
 
 
+def _specks_beside_text(out: list[RegionLayout]) -> None:
+    """Drop dirt in the margin that was read as the first or last word of a
+    line (in place): marks smaller than a third of a small letter, apart from
+    the words, outside the edge at which the block's lines start (end). Dots of a
+    dotted row stay."""
+    for r in out:
+        if r.kind not in ("text", "footnote") or len(r.lines) < 4:
+            continue
+
+        def small(g, ln):
+            return 3 * max(g.box[2] - g.box[0], g.box[3] - g.box[1]) < ln.x_height
+
+        def clean(ln):
+            # (a dot beside another one belongs to a dotted row)
+            ws, n = ln.words, len(ln.words)
+            if n < 2:
+                return 0, n
+            first = all(small(g, ln) for g in ws[0].glyphs) and not small(ws[1].glyphs[0], ln)
+            last = all(small(g, ln) for g in ws[-1].glyphs) and not small(ws[-2].glyphs[-1], ln)
+            return (1, n) if first and n == 2 else (int(first), n - int(last))
+
+        ends = [clean(ln) for ln in r.lines]
+        left = float(np.percentile([ln.words[a].box[0] for ln, (a, _) in zip(r.lines, ends)], 25))
+        right = float(np.percentile([ln.words[b - 1].box[2] for ln, (_, b) in zip(r.lines, ends)], 75))
+        for n, (ln, (a, b)) in enumerate(zip(r.lines, ends)):
+            words = [w for k, w in enumerate(ln.words) if a <= k < b
+                     or k < a and w.box[2] > left or k >= b and w.box[0] < right]
+            if len(words) < len(ln.words):
+                r.lines[n] = replace(ln, box=_union([w.box for w in words]), words=words)
+
+
+def _specks_after_hyphens(out: list[RegionLayout]) -> None:
+    """Drop specks behind a hyphen at the end of a line (in place): with a
+    speck of dirt after it the word would not go on in the next line. A speck
+    is smaller than the hyphen is wide."""
+    from page_segmentation.reflow import ends_with_hyphen
+
+    for r in out:
+        if not r.is_text:
+            continue
+        for n, ln in enumerate(r.lines[:-1]):
+            row = [(k, g) for k, w in enumerate(ln.words) for g in w.glyphs]
+            for m in (1, 2):
+                if len(row) < m + 2 or len(ln.words[row[-m - 1][0]].glyphs) < 2:
+                    break
+                k, hyphen = row[-m - 1]
+                size = hyphen.box[2] - hyphen.box[0]
+                # (the second stroke of "=" lies under the first, not behind it)
+                if any(max(g.box[2] - g.box[0], g.box[3] - g.box[1]) >= size
+                       or 2 * g.box[0] < hyphen.box[0] + hyphen.box[2] for _, g in row[-m:]):
+                    break
+                w = ln.words[k]
+                keep = w.glyphs[:next(i for i, g in enumerate(w.glyphs) if g is hyphen) + 1]
+                words = list(ln.words[:k]) + [replace(w, box=_union([g.box for g in keep]), glyphs=keep)]
+                cut = replace(ln, box=_union([v.box for v in words]), words=words)
+                if ends_with_hyphen(cut):
+                    r.lines[n] = cut
+                    break
+
+
 def _touching_lines(out: list[RegionLayout], labels: np.ndarray) -> list[tuple[int, int]]:
     """Ink pieces made of two letters, one of each of two neighbouring lines
     (the tail of a "p" on the letter below): (component, row to cut at).
@@ -4716,6 +4797,8 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _split_verse_runs(out, pm)
     _unite_blocks(out, pm)
     _contents_entries(out, spaced_fence)
+    _specks_beside_text(out)
+    _specks_after_hyphens(out)
     _part_touching_hyphens(out, labels)
     if any(r.kind == "formula" for r in out):
         from page_segmentation.formulas import formula_rows
