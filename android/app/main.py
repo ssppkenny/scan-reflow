@@ -5,7 +5,6 @@ screen, so does a swipe; a tap in the middle shows the menu."""
 from __future__ import annotations
 
 import base64
-import json
 import os
 import sys
 import threading
@@ -15,11 +14,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 
 import flet as ft
+from library import Book, Library, Shelf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-# books copied here with adb are listed at the start
+# the log is also written here, for a phone without adb's log
 PACKAGE = "io.github.ssppkenny.scan_reflow"
-BOOKS = [os.environ.get("SCAN_REFLOW_BOOKS", ""), f"/storage/emulated/0/Android/data/{PACKAGE}/files"]
+LOGS = [os.environ.get("SCAN_REFLOW_BOOKS", ""), f"/storage/emulated/0/Android/data/{PACKAGE}/files"]
 WORDS = 5  # the text size a book starts with: about as many words in a row
 BACK, FORWARD = 0.25, 0.55  # a tap left of the first turns back, right of the second on; between: the menu
 FEWEST = 8  # the largest text: a row is this many x-heights wide, about as many letters
@@ -134,40 +134,9 @@ EMPTY = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQV
 DATA = os.environ.get("FLET_APP_STORAGE_DATA", HERE)  # kept when the app is updated
 
 
-class Shelf:
-    """What is remembered of the books read: page, language, orientation."""
-
-    def __init__(self, folder: str = DATA):
-        self._file = os.path.join(folder, "books.json")
-        try:
-            with open(self._file, encoding="utf-8") as f:
-                self._all = json.load(f)
-        except (OSError, ValueError):
-            self._all = {"last": "", "books": {}}
-
-    @staticmethod
-    def _key(path: str) -> str:
-        """Name and size: a chosen file is copied to a new place each time."""
-        return f"{os.path.basename(path)} {os.path.getsize(path)}"
-
-    def book(self, path: str) -> dict:
-        return self._all["books"].get(self._key(path), {})
-
-    def note(self, path: str, **what) -> None:
-        self._all["last"] = path
-        self._all["books"].setdefault(self._key(path), {}).update(what)
-        with open(self._file + ".new", "w", encoding="utf-8") as f:
-            json.dump(self._all, f, ensure_ascii=False)
-        os.replace(self._file + ".new", self._file)
-
-    def last(self) -> str:
-        path = self._all["last"]
-        return path if path and os.path.exists(path) else ""
-
-
 def log(message: str) -> None:
     print("SCANREFLOW", message, flush=True)
-    for folder in BOOKS:
+    for folder in LOGS:
         if folder and os.path.isdir(folder):
             try:
                 with open(os.path.join(folder, "log.txt"), "a", encoding="utf-8") as f:
@@ -187,7 +156,10 @@ def main(page: ft.Page):
              "place": None,  # where the present screen begins: region, line, word
              "size": None}
     sized = threading.Event()  # the reading area's size is known
-    shelf = Shelf()
+    opening = threading.Lock()  # one book is opened at a time
+    shelf = Shelf(DATA)
+    library = Library(DATA, shelf)
+    covers: dict[str, bytes | None] = {}
     sheet = ft.Image(src=EMPTY, expand=True, fit=ft.BoxFit.CONTAIN, gapless_playback=True)
     footer = ft.Text("Starting…", size=11, color=ft.Colors.GREY_700, expand=True, max_lines=2)
     busy = ft.ProgressRing(width=12, height=12, stroke_width=2, visible=True)
@@ -195,11 +167,15 @@ def main(page: ft.Page):
     details = ft.Text("", size=10, color=ft.Colors.GREY_600)
     where = ft.Text("–", size=14)
     slider = ft.Slider(min=1, max=2, value=1, expand=True)
+    shown = ft.ListView(expand=True, spacing=0, padding=ft.Padding.only(bottom=88))  # (room for the button)
+    notice = ft.Text("Starting…", size=12, color=ft.Colors.GREY_700, expand=True, max_lines=3)
+    notice_busy = ft.ProgressRing(width=12, height=12, stroke_width=2, visible=True)
     picker = ft.FilePicker()
     page.services.append(picker)
 
     def say(message: str, working: bool = False):
-        footer.value, busy.visible = message, working
+        text, ring = (footer, busy) if book_view in page.views else (notice, notice_busy)
+        text.value, ring.visible = message, working
         page.update()
 
     def guarded(work):
@@ -223,7 +199,7 @@ def main(page: ft.Page):
         part = f" · {k + 1} of {len(now.images)}" if len(now.images) > 1 else ""
         say(f"page {state['index'] + 1} / {n}{part}")
         state["place"] = now.screens[k].place if now.screens else None
-        shelf.note(state["path"], page=state["index"], place=state["place"])
+        shelf.note(state["path"], page=state["index"], place=state["place"], pages=n)
 
     def show(i: int, at="first"):
         """Turn to page `i`: its "first" or "last" screen, or the one with a place."""
@@ -274,6 +250,12 @@ def main(page: ft.Page):
         else:
             say("This is the end of the book." if step > 0 else "This is the beginning of the book.")
 
+    def forget_screen():
+        """Nothing of the book before is shown or prepared any more."""
+        state["ticket"] += 1
+        state["page"], state["place"], state["path"] = None, None, ""
+        sheet.src = EMPTY
+
     def menu(on: bool):
         bar.visible = on
         page.update()
@@ -312,35 +294,129 @@ def main(page: ft.Page):
         show(round(slider.value) - 1)
 
     def open_book(path: str):
-        state["path"], title.value = path, os.path.basename(path)
-        menu(False)
-        say(f"Opening {os.path.basename(path)}…", True)
+        shelf.set_last(path)
+        shelf.note(path, read=time.time())
+        if book_view not in page.views:
+            page.views.append(book_view)
+        bar.visible = False
+        if path == state["path"] and state["page"] is not None:  # still open
+            put(state["screen"])
+            return
+        forget_screen()
+        name = os.path.basename(path)
+        ticket, state["path"], title.value = state["ticket"], path, name
+        say(f"Opening {name}…", True)
 
         def work():
-            known = shelf.book(path)
-            try:
-                seconds, turns = state["reader"].open(path, known)
-            except ValueError as exc:  # another kind of file, a password
-                log(f"not opened: {exc}")
-                say(f"This book cannot be opened: {exc}")
-                return
-            shelf.note(path, turns=turns)
-            log(f"opened {os.path.basename(path)} in {seconds:.2f} s")
-            if "columns" not in known:
-                say("Finding the text size for this book…", True)
-                t = time.perf_counter()
-                known = {**known, "columns": state["reader"].usual_columns()}
-                shelf.note(path, columns=known["columns"])
-                log(f"text size: row = {known['columns']:.2f} of the page, {time.perf_counter() - t:.2f} s")
-            state["columns"] = known["columns"]
-            show(known.get("page", 0), known.get("place") or "first")
+            with opening:
+                if ticket != state["ticket"]:
+                    return  # another book was chosen meanwhile
+                known = shelf.book(path)
+                try:
+                    seconds, turns = state["reader"].open(path, known)
+                except ValueError as exc:  # damaged, a password
+                    log(f"not opened: {exc}")
+                    say(f"This book cannot be opened: {exc}")
+                    return
+                shelf.note(path, turns=turns)
+                log(f"opened {name} in {seconds:.2f} s")
+                if "columns" not in known:
+                    say("Finding the text size for this book…", True)
+                    t = time.perf_counter()
+                    known = {**known, "columns": state["reader"].usual_columns()}
+                    shelf.note(path, columns=known["columns"])
+                    log(f"text size: row = {known['columns']:.2f} of the page, {time.perf_counter() - t:.2f} s")
+                if ticket == state["ticket"]:
+                    state["columns"] = known["columns"]
+                    show(known.get("page", 0), known.get("place") or "first")
 
         page.run_thread(guarded(work))
 
-    async def on_open(_e):
-        files = await picker.pick_files(dialog_title="Open a DjVu or PDF book")
-        if files and files[0].path:
-            open_book(files[0].path)
+    # ---- the library
+    def row(book: Book) -> ft.Control:
+        picture = covers.get(book.path)
+        read = f"page {book.page + 1} of {book.pages}" if book.pages else ""
+        return ft.Container(
+            padding=ft.Padding.only(left=12, top=8, bottom=8), ink=True, on_click=lambda _e: open_book(book.path),
+            content=ft.Row(spacing=12, controls=[
+                ft.Container(width=60, height=84, bgcolor=ft.Colors.GREY_200, border=ft.Border.all(1, ft.Colors.GREY_400),
+                             content=ft.Image(src=picture, fit=ft.BoxFit.COVER) if picture else None),
+                ft.Column(expand=True, spacing=4, tight=True, controls=[
+                    ft.Text(book.title, size=15, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text(read, size=12, color=ft.Colors.GREY_600),
+                    ft.ProgressBar(value=(book.page + 1) / book.pages if book.pages else 0, height=3),
+                ]),
+                ft.IconButton(ft.Icons.DELETE_OUTLINE, icon_color=ft.Colors.GREY_600, tooltip="Remove",
+                              on_click=lambda _e: ask_remove(book)),
+            ]))
+
+    def fill():
+        """List the books; the covers not known yet follow."""
+        books = library.books()
+        shown.controls = [row(b) for b in books]
+        say(f"{len(books)} book{'' if len(books) == 1 else 's'}" if books
+            else "No books yet. Add DjVu or PDF files with the button below.")
+
+        def work():
+            for k, b in enumerate(books):
+                if b.path not in covers:
+                    covers[b.path] = library.cover(b.path)
+                    if covers[b.path] and k < len(shown.controls):
+                        fresh = library.books()
+                        if [x.path for x in fresh] != [x.path for x in books]:
+                            return  # the list has changed, and was filled anew
+                        shown.controls[k] = row(b)
+                        page.update()
+
+        page.run_thread(guarded(work))
+
+    def to_library(_e=None):
+        if book_view in page.views:
+            page.views.remove(book_view)
+        shelf.set_last("")
+        if state["path"]:
+            covers.pop(state["path"], None)  # (its orientation may be known only now)
+        fill()
+
+    async def on_add(_e):
+        files = await picker.pick_files(dialog_title="Add DjVu or PDF books", allow_multiple=True)
+        chosen = [f.path for f in files or [] if f.path]
+
+        def work():
+            failed = []
+            for path in chosen:
+                name = os.path.basename(path)
+                say(f"Adding {name}…", True)
+                temporary = os.sep + "file_picker" + os.sep in path  # Android's copy of the chosen file
+                try:
+                    library.add(path, move=temporary)
+                    log(f"added {name}")
+                except (OSError, ValueError) as exc:
+                    log(f"not added: {exc}")
+                    failed.append(str(exc))
+            fill()
+            if failed:
+                say("Not added: " + "; ".join(failed))
+
+        if chosen:
+            page.run_thread(guarded(work))
+
+    def ask_remove(book: Book):
+        def remove(_e):
+            page.pop_dialog()
+            if book.path == state["path"]:
+                forget_screen()
+            library.remove(book.path)
+            covers.pop(book.path, None)
+            log(f"removed {os.path.basename(book.path)}")
+            fill()
+
+        page.show_dialog(ft.AlertDialog(
+            title="Remove this book?",
+            content=ft.Text(f"{book.title}\n\nOnly the app's own copy is deleted. Your page is remembered "
+                            "in case you add the book again."),
+            actions=[ft.TextButton("Cancel", on_click=lambda _e: page.pop_dialog()),
+                     ft.TextButton("Remove", on_click=remove)]))
 
     def on_language(_e):
         reader = state["reader"]
@@ -403,31 +479,40 @@ def main(page: ft.Page):
             title, details,
             ft.Row([slider, where]),
             ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
-                ft.IconButton(ft.Icons.FOLDER_OPEN, icon_size=28, on_click=on_open),
+                ft.IconButton(ft.Icons.LIBRARY_BOOKS, icon_size=28, on_click=to_library),
                 ft.IconButton(ft.Icons.TRANSLATE, icon_size=28, on_click=on_language),
                 ft.IconButton(ft.Icons.TEXT_DECREASE, icon_size=28, on_click=lambda _e: zoom(1 / 1.15)),
                 ft.IconButton(ft.Icons.TEXT_INCREASE, icon_size=28, on_click=lambda _e: zoom(1.15)),
             ]),
         ]))
-    page.add(ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
+    book_view = ft.View(route="/book", padding=0, bgcolor=ft.Colors.WHITE, controls=[ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
         ft.Stack(expand=True, controls=[
             ft.GestureDetector(left=0, right=0, top=0, bottom=0, on_tap_up=on_tap, on_horizontal_drag_end=on_swipe,
                                content=ft.Container(sheet, bgcolor=ft.Colors.WHITE, on_size_change=on_size)),
             bar]),
         ft.Container(ft.Row([footer, busy]), height=20, padding=ft.Padding.symmetric(horizontal=8)),
+    ]))])
+    add = ft.FloatingActionButton(content="Add books", icon=ft.Icons.ADD, on_click=on_add, disabled=True)
+    page.floating_action_button = add
+    page.add(ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
+        ft.Container(ft.Text("Library", size=22, weight=ft.FontWeight.BOLD), padding=ft.Padding.only(left=12, top=8)),
+        ft.Container(ft.Row([notice, notice_busy]), padding=ft.Padding.symmetric(horizontal=12, vertical=4)),
+        shown,
     ])))
+    page.on_view_pop = to_library  # Android's back gesture
 
     def start():
         reader = state["reader"] = Reader()
         log(f"started in {reader.start_seconds:.2f} s, layout model: {reader.detector is not None}")
-        books = sorted(os.path.join(d, f) for d in BOOKS if d and os.path.isdir(d)
-                       for f in os.listdir(d) if f.lower().endswith((".djvu", ".djv", ".pdf")))
-        path = shelf.last() or (books[0] if books else "")
+        path = shelf.last()
+        try:
+            path = library.adopt(path)
+        except (OSError, ValueError) as exc:
+            log(f"not adopted: {exc}")
+        add.disabled = False
+        fill()
         if path:
             open_book(path)
-        else:
-            menu(True)
-            say("Open a DjVu or PDF book with the folder button.")
 
     page.run_thread(guarded(start))
 

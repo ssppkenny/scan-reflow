@@ -554,6 +554,9 @@ Next, in this order:
     or a swipe turns the screen, a tap in the middle shows the menu (page slider, book, language, text size); rows are never
     divided; the place (region, line, word) is kept per book and when the text size changes. A page's last screen can
     be partly empty: the next page does not follow on it yet.
+41m. Library (`android/app/library.py`): the app keeps its own copies of the books with covers and progress; add several at
+    once, remove (what was remembered is kept), Android's back gesture leads from the book to the library. Books chosen
+    before are brought in from the picker's temporary folder at the first start.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
