@@ -1554,6 +1554,7 @@ def _attach_limits(built, owner, boxes, hs, pm: PageMetrics) -> set[int]:
     lines = [(bi, li, boxes[l], geo) for bi, (_r, _ids, _rm, lc, geo) in enumerate(built)
              for li, l in enumerate(lc) if (hs[l] >= pm.char_lo).any()]
     home: dict[int, tuple[int, int]] = {}
+    gaps: dict[int, float] = {}
     for c in cand:
         x0, y0, x1, y1 = boxes[c]
         best = None
@@ -1565,6 +1566,17 @@ def _attach_limits(built, owner, boxes, hs, pm: PageMetrics) -> set[int]:
             gap = float(np.maximum(np.maximum(lb[near, 1] - y1, y0 - lb[near, 3]), 0).min())
             if gap <= geo.diacritic_limit and (best is None or gap < best):
                 best, home[c] = gap, (bi, li)
+                gaps[c] = gap
+    # the signs of one row ("n + 1") go together, to the line nearest to one of them
+    changed = True
+    while changed:
+        changed = False
+        for c in home:
+            for d in home:
+                a, b = boxes[c], boxes[d]
+                if gaps[d] < gaps[c] and home[c] != home[d] and _same_row(a, b) and max(
+                        a[0] - b[2], b[0] - a[2]) <= pm.letter_gap:
+                    home[c], gaps[c], changed = home[d], gaps[d], True
     grown = True
     while grown:
         grown = False
@@ -1698,6 +1710,15 @@ def _adopt_small_ink(out: list, boxes: np.ndarray, pm: PageMetrics) -> None:
     - A bar goes to the one word it covers.
     - A letter beside a picture is its label.
     What is farther off, or as small as a speck, is left alone."""
+    # a letter that touches a formula is its first or last one
+    for r in [r for r in out if r.is_text and len(r.lines) == 1 and len(r.lines[0].words) == 1
+              and len(r.lines[0].words[0].glyphs) <= 2]:
+        for f in out:
+            if f.kind == "formula" and not f.is_text and f.box[1] <= r.box[1] and r.box[3] <= f.box[3] and max(
+                    f.box[0] - r.box[2], r.box[0] - f.box[2]) <= pm.letter_gap:
+                f.box = _union([f.box, r.box])
+                out[:] = [q for q in out if q is not r]
+                break
     w, h = boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]
     words = [(ln, wd) for r in out for ln in r.lines for wd in ln.words]
     blocks = [r for r in out if not r.is_text]
@@ -1757,7 +1778,7 @@ def _adopt_small_ink(out: list, boxes: np.ndarray, pm: PageMetrics) -> None:
         letters = [q for q in parts if q[3] - q[1] >= pm.char_lo]
         if len(letters) <= 4 and abs((words[k][1].box[0] + words[k][1].box[2]) / 2 - middle) <= pm.char_lo:
             return 1
-        return int(any(q[2] - q[0] >= max(4 * (q[3] - q[1]), pm.char_lo / 2)
+        return int(any(q[2] - q[0] >= max(4 * (q[3] - q[1]), pm.char_lo)
                        or q[3] - q[1] >= max(4 * (q[2] - q[0]), 1.2 * pm.char_h) for q in parts))
 
     def over_or_under(box, limit, share, prose=False):
@@ -3368,8 +3389,9 @@ def _is_page_number(glyphs: list[Glyph], x_height: float) -> bool:
         return False
     top, foot = [g.box[1] for g in glyphs], [g.box[3] for g in glyphs]
     height = float(np.median(np.subtract(foot, top)))
-    return (height > 1.15 * x_height and max(top) - min(top) <= height / 5 and max(foot) - min(foot) <= height / 5
-            and all(g.box[2] - g.box[0] < height for g in glyphs))
+    # (two digits can touch)
+    return (height > 1.1 * x_height and max(top) - min(top) <= height / 5 and max(foot) - min(foot) <= height / 5
+            and all(g.box[2] - g.box[0] < 1.5 * height for g in glyphs))
 
 
 def _text_to_furniture(out: list) -> None:
@@ -3382,7 +3404,9 @@ def _text_to_furniture(out: list) -> None:
     - A first line with a page number at one end, parted from the rest by
       the line's widest gap (over twice the others), is a running head, also
       when the detector boxed it with the paragraph below.
-    - A page number alone in the page's last row is a page number.
+    - A page number alone in the page's last row is a page number, also when
+      boxed with the text above it (then between dashes or in the middle of
+      the column); so is a sheet mark ("13*") beside it.
     """
     from page_segmentation.layout import FURNITURE_KINDS
 
@@ -3398,8 +3422,8 @@ def _text_to_furniture(out: list) -> None:
               and r.box[3] - r.box[1] <= 2 * (first[3] - first[1])]
     if any(not r.is_text and r.box[1] < first[1] and k not in pieces for k, r in enumerate(out)):
         first = None  # under a picture
-    if any(not r.is_text and r.box[3] > last[3] for r in out):
-        last = None
+    if any(not r.is_text and r.box[3] > last[3] and min(r.box[2], last[2]) > max(r.box[0], last[0]) for r in out):
+        last = None  # over a picture (one beside it can reach lower)
 
     def furniture(r, lines, kind):
         return RegionLayout(_union([ln.box for ln in lines]), kind, r.score, True, lines, r.line_pitch)
@@ -3442,7 +3466,27 @@ def _text_to_furniture(out: list) -> None:
                     out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
     if last is not None:
         row = [k for k in text if _same_row(out[k].lines[-1].box, last)]
+        left, right = min(r.box[0] for r in out), max(r.box[2] for r in out)
+
+        def signs(k):
+            return [g for w in out[k].lines[-1].words for g in w.glyphs]
+
+        def middle(k):
+            b = out[k].lines[-1].box
+            return abs((b[0] + b[2]) - (left + right)) / 2 <= 3 * x_height
+
+        if len(row) > 1:
+            main = [k for k in row if middle(k) and _is_page_number(signs(k), x_height)]
+            marks = [k for k in row if k not in main]
+            if len(main) == 1 and all(len(out[k].lines) == 1 and len(signs(k)) <= 4 for k in marks):
+                for k in marks:
+                    if out[k].kind not in FURNITURE_KINDS:
+                        out[k] = furniture(out[k], out[k].lines, "footer")
+                row = main
         r = out[row[0]] if len(row) == 1 else None
+        if r is not None and any(q.kind in ("formula", "formula_number") and not q.is_text and min(
+                q.box[3], last[3]) > max(q.box[1], last[1]) for q in out):
+            r = None  # the number of a formula, a sign beside it
         if r is not None and r.kind == "content" and len(r.lines) > 1:
             # below the entries, away from the column of their page numbers
             foot, rest = r.lines[-1], r.lines[:-1]
@@ -3452,10 +3496,11 @@ def _text_to_furniture(out: list) -> None:
                 out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
                 return
         if r is not None and r.kind in ("text", "footnote") and len(r.lines) > 1:
-            # boxed with the text above it: only between dashes it is surely no text
+            # boxed with the text above it
             foot, rest = r.lines[-1], r.lines[:-1]
             glyphs = [g for w in foot.words for g in w.glyphs]
-            if _between_dashes(glyphs) and _is_page_number(glyphs, x_height):
+            if (_between_dashes(glyphs) or len(foot.words) == 1 and middle(row[0])) and _is_page_number(
+                    glyphs, x_height):
                 out[row[0]] = furniture(r, [foot], "number")
                 out.append(RegionLayout(_union([ln.box for ln in rest]), r.kind, r.score, True, rest, r.line_pitch))
                 return
@@ -3860,10 +3905,13 @@ def _infer_captions(out: list, pm: PageMetrics) -> None:
     """
     from page_segmentation.layout import FURNITURE_KINDS
 
-    # pictures, and formula blocks set apart like pictures (a symbol drawn
-    # as a formula, labelled under it)
-    pics = [r for r in out if not r.is_text and r.kind in ("image", "chart", "formula")]
     body = [r for r in out if r.is_text and r.kind == "text" and len(r.lines) >= 2]
+    # pictures, and formula blocks set beside the text like pictures (a symbol
+    # drawn as a formula, labelled under it); under a formula between the
+    # lines stand the next formula, a heading or the page number
+    pics = [r for r in out if not r.is_text and (r.kind in ("image", "chart") or r.kind == "formula" and any(
+        min(b.box[3], r.box[3]) > max(b.box[1], r.box[1]) and min(b.box[2], r.box[2]) <= max(b.box[0], r.box[0])
+        for b in body))]
     if not pics or not body or pm.pitch <= 0:
         return
     starts = np.array([l.box[0] for r in body for l in r.lines], dtype=np.float64)
@@ -4608,6 +4656,19 @@ def _specks_after_hyphens(out: list[RegionLayout]) -> None:
     speck of dirt after it the word would not go on in the next line. A speck
     is smaller than the hyphen is wide."""
     from page_segmentation.reflow import ends_with_hyphen
+
+    # a hyphen printed in two pieces is one mark
+    for ln in (ln for r in out if r.is_text for ln in r.lines):
+        w, xh = ln.words[-1], ln.x_height
+        if len(w.glyphs) < 3:
+            continue
+        a, b = w.glyphs[-2:]
+        flat = all(g.box[3] - g.box[1] <= xh / 2 for g in (a, b))
+        if flat and 0 <= b.box[0] - a.box[2] <= xh / 4 and abs(a.box[1] + a.box[3] - b.box[1] - b.box[3]) <= xh / 2:
+            one = Glyph(_union([a.box, b.box]), [*a.components, *b.components])
+            whole = replace(w, glyphs=[*w.glyphs[:-2], one])
+            if ends_with_hyphen(replace(ln, words=[*ln.words[:-1], whole])):
+                w.glyphs = whole.glyphs
 
     for r in out:
         if not r.is_text:

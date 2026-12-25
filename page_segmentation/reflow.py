@@ -263,6 +263,13 @@ def ends_with_hyphen(line: Line) -> bool:
     w, h = x1 - x0, y1 - y0
     if not (h < w < line.x_height):
         return False
+    # a speck: tiny, or small and sticking to the letter, where a hyphen has its space
+    letters = [g.box[2] for g in line.words[-1].glyphs[:-1] if g.box[3] - g.box[1] > 0.6 * line.x_height]
+    if w < 0.2 * line.x_height or letters and x1 - max(letters) < 0.36 * line.x_height:
+        return False
+    b = line.words[-1].glyphs[-2].box
+    if 2 * h > w and max(b[2] - b[0], b[3] - b[1]) <= 1.5 * h and abs(b[1] + b[3] - y0 - y1) <= h:
+        return False  # the dots of an ellipsis
     base = line.baseline_at((x0 + x1) / 2)
     height = (base - (y0 + y1) / 2) / line.x_height
     if w > 1.5 * h and 0.25 <= height < 0.9:  # (a worn letter can stand high; an index' minus is higher)
@@ -548,6 +555,15 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
     reach = _page_pitch(layout)
     all_lines = [l for r in layout.regions if r.is_text for l in r.lines]
 
+    ends = np.array([l.box[2] for l in all_lines] or [0], dtype=np.float64)
+    text_right = float(np.median(ends[ends >= np.median(ends)]))
+
+    def displayed(prev, ln):
+        """Is `prev`, a block of one line, set in the middle of the column
+        whose lines start like `ln`? No sentence runs on from its end."""
+        left, right = prev.box[0] - ln.box[0], text_right - prev.box[2]
+        return min(left, right) > reach > 0 and abs(left - right) < min(left, right) and not ends_with_hyphen(prev)
+
     def near(ln, b):
         # the text wrapped around a picture often runs a line past its
         # lower edge: a line within one pitch below still counts
@@ -764,7 +780,13 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
                 else:
                     flow[-1][2].append((ri, li))
                 continue
-            if prev is not None and li == 0 and _apart(ln, prev, reach):
+            if prev is not None and li == 0 and (_apart(ln, prev, reach) or region.kind not in TITLE_KINDS and len(
+                    layout.regions[prev_ri].lines) == 1 and ln.box[1] + ln.box[3] > 2 * prev.box[3]
+                    and displayed(prev, ln) or region.kind not in TITLE_KINDS and len(region.lines) == 1
+                    and ln.box[1] + ln.box[3] > 2 * prev.box[3] and not ends_with_hyphen(prev)
+                    # (the centred last line of a paragraph follows a full one)
+                    and prev.box[2] + space + ln.words[0].box[2] - ln.words[0].box[0] <= text_right
+                    and displayed(ln, prev)):
                 flow.append(("para", cls, [(ri, li)]))
                 continue
             # a block under another one starts further right, with no picture

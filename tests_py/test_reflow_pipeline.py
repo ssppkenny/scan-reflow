@@ -2377,3 +2377,70 @@ def test_a_single_letter_before_a_hyphen_keeps_it():
     from page_segmentation.syllables import is_own_hyphen
 
     assert is_own_hyphen("r", "отклонениями", {}) and not is_own_hyphen("от", "клонениями", {})
+
+
+def test_page_numbers_at_the_foot_of_the_page():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _text_to_furniture
+
+    def line(x, y, sizes):
+        """One word of glyphs (width, height) on the baseline y + 30."""
+        glyphs = []
+        for w, h in sizes:
+            glyphs.append(Glyph((x, y + 30 - h, x + w, y + 30), [0]))
+            x += w + 4
+        box = (glyphs[0].box[0], y, glyphs[-1].box[2], y + 30)
+        return Line(box, (0.0, y + 30.0), 20.0, [Word(box, glyphs)])
+
+    def block(*lines, kind="text"):
+        box = (min(ln.box[0] for ln in lines), lines[0].box[1], max(ln.box[2] for ln in lines), lines[-1].box[3])
+        return RegionLayout(box, kind, 1.0, True, list(lines), 44.0)
+
+    body = [line(100, 100 + 44 * k, [(18, 20)] * 40) for k in range(4)]  # 100 to 976
+    number = [(17, 27), (17, 27), (17, 27)]
+
+    def kinds(*regions):
+        out = list(regions)
+        _text_to_furniture(out)
+        return sorted((r.kind, len(r.lines)) for r in out)
+
+    assert kinds(block(*body, line(510, 290, number))) == [("number", 1), ("text", 4)]
+    assert kinds(block(*body, line(100, 290, number))) == [("text", 5)]  # not in the middle: a short last line
+    assert kinds(block(*body), block(line(510, 290, [(37, 27), (17, 27)]))) == [("number", 1), ("text", 4)]  # touching
+    mark = block(line(110, 290, [(17, 27), (17, 27), (10, 12)]))  # "13*"
+    assert kinds(block(*body), block(line(510, 290, number)), mark) == [("footer", 1), ("number", 1), ("text", 4)]
+    picture = RegionLayout((650, 250, 970, 400), "image", 1.0, False)  # beside the number, and lower
+    assert ("number", 1) in kinds(block(*body), block(line(510, 290, number)), picture)
+    formula = RegionLayout((300, 270, 700, 340), "formula", 1.0, False)
+    assert ("number", 1) not in kinds(block(*body), block(line(900, 290, number)), formula)
+
+
+def test_specks_and_dots_at_a_line_end_are_no_hyphens():
+    from page_segmentation.reflow import ends_with_hyphen
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _specks_after_hyphens
+
+    def line(*marks):
+        """Four letters 20 px high (the last ends at 90), then `marks` (x0, y0, x1, y1)."""
+        glyphs = [Glyph((x, 80, x + 18, 100), [0]) for x in (0, 24, 48, 72)] + [Glyph(m, [1]) for m in marks]
+        box = (0, 80, glyphs[-1].box[2], 100)
+        return Line(box, (0.0, 100.0), 20.0, [Word(box, glyphs)])
+
+    assert ends_with_hyphen(line((93, 89, 100, 93)))  # a worn hyphen
+    assert not ends_with_hyphen(line((91, 89, 96, 92)))  # a speck at the letter
+    assert not ends_with_hyphen(line((96, 89, 99, 91)))  # a tiny one
+    assert not ends_with_hyphen(line((94, 87, 102, 94), (112, 87, 120, 94)))  # raised dots of an ellipsis
+    # a hyphen in two pieces is made one
+    region = RegionLayout((0, 80, 105, 100), "text", 1.0, True, [line((93, 89, 98, 92), (100, 89, 104, 92))], 40.0)
+    _specks_after_hyphens([region])
+    word = region.lines[0].words[0]
+    assert len(word.glyphs) == 5 and word.glyphs[-1].box == (93, 89, 104, 92) and ends_with_hyphen(region.lines[0])
+
+
+def test_a_displayed_line_ends_its_paragraph():
+    body = ("text", [(20, k, FULL) for k in range(3)])
+    centred = _page_layout([body, ("text", [(140, 3, (3,))]), ("text", [(20, 4, FULL), (20, 5, FULL)])])
+    assert [(2, 0), (2, 1)] in _paras(centred)
+    # a centred line after a full one can be the paragraph's last line; after a short one it is displayed
+    assert _paras(centred)[0] == [(0, 0), (0, 1), (0, 2), (1, 0)]
+    short = ("text", [(20, 0, FULL), (20, 1, FULL), (20, 2, (4,))])
+    after_short = _page_layout([short, ("text", [(140, 3, (3,))]), ("text", [(20, 4, FULL), (20, 5, FULL)])])
+    assert _paras(after_short) == [[(0, 0), (0, 1), (0, 2)], [(1, 0)], [(2, 0), (2, 1)]]

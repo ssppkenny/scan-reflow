@@ -525,6 +525,11 @@ Next, in this order:
     Recovery finds digits printed in pieces (chapter numbers of archimedes1) and a lone letter beside one formula.
     A hyphen after a single letter ("r-") stays. Left: labels beside pictures, matrix brackets (functions 26),
     kolmogorov 534 (index columns), "[" of littlewood1990 133. Next: archimedes1 228 (small table).
+41f. (done 2026-12-25) Specks at a line end and the dots of an ellipsis are no hyphens (about 70 words were glued to the
+    next one), a hyphen in two pieces is one; a one-line block centred in the column stands alone (44 formulas ran into
+    the text); fewer false captions of formulas; page numbers in the middle of the column and sheet marks go to the footer.
+    Left: the "1" of "n+1" over a sum on kolmogorov 130, a full stop taken for a hyphen on archimedes1 279.
+    Next: first run of numbers_and_logic for the record only; the user reads the reflowed book and decides: fixes or app.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
