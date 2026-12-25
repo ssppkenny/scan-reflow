@@ -871,7 +871,7 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
     sized component become text regions; blobs without a word (two
     letters side by side) on a box of `pictures` or within a word gap of
     it are the picture's. A single letter ("и") is a word where the text
-    begins, between two of the display `formulas`.
+    begins, above or below one of the display `formulas`.
     Returns ``(regions, members)``.
     """
     hs = boxes[:, 3] - boxes[:, 1]
@@ -896,9 +896,11 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
         if not len(letters):
             # specks and dots with no letter are noise, but a faint digit can
             # be printed in pieces that together have the size of a letter
-            size = hs[ids] >= pm.char_lo / 2
+            # (its full stop is no piece: it stands beside the largest one)
+            top = boxes[ids[np.argmax(hs[ids])]]
+            size = (hs[ids] >= pm.char_lo / 4) & (np.minimum(boxes[ids, 2], top[2]) >= np.maximum(boxes[ids, 0], top[0]))
             b = _union(boxes[ids[size]]) if size.sum() > 1 else (0, 0, 0, 0)
-            if not (pm.is_char(np.array([b[3] - b[1]])).all() and b[2] - b[0] <= b[3] - b[1]):
+            if not (pm.is_char(np.array([b[3] - b[1]])).all() and (b[3] - b[1]) / 3 <= b[2] - b[0] <= b[3] - b[1]):
                 continue
             letters = ids[size]
         in_text_row = any(_same_row(boxes[c], t) for c in letters for t in text_owned)
@@ -915,8 +917,12 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
                    and text_extent[0] <= box[0] and box[2] <= text_extent[1]
                    and abs((box[0] + box[2]) - (text_extent[0] + text_extent[1])) / 2.0 <= pm.word_gap_hi)
         joins = (text_extent is not None and whole and abs(box[0] - text_extent[0]) <= pm.char_h and pm.pitch > 0
-                 and any(-pm.char_h <= box[1] - f[3] <= 2 * pm.pitch and f[0] > box[2] for f in formulas)
-                 and any(-pm.char_h <= f[1] - box[3] <= 2 * pm.pitch and f[0] > box[2] for f in formulas))
+                 and len(letters) == 1 and boxes[letters[0], 3] - boxes[letters[0], 1] <= boxes[letters[0], 2]
+                 - boxes[letters[0], 0] + pm.letter_gap
+                 # (the limit of an integral stands right under it)
+                 and not ((np.minimum(text_owned[:, 2], box[2]) > np.maximum(text_owned[:, 0], box[0]))
+                          & (np.maximum(text_owned[:, 1] - box[3], box[1] - text_owned[:, 3]) < pm.char_lo / 2)).any()
+                 and any(-pm.char_h <= max(box[1] - f[3], f[1] - box[3]) <= 2 * pm.pitch for f in formulas))
         led = text_extent is not None and box[0] >= text_extent[1] and _after_dots(box, boxes, letters, pm)
         if not (in_text_row or has_word or centred or joins or led):
             # a lone mark is text only in a row of text (the short word "с"
@@ -1679,6 +1685,152 @@ def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
     for _r, _ids, _rm, lc, _g in built:
         lc[:] = [l for l in lc if len(l)]
     return moved
+
+
+def _adopt_small_ink(out: list, boxes: np.ndarray, pm: PageMetrics) -> None:
+    """Small signs that no line and no block has, given to what they stand at
+    (in place, when the layout is finished).
+
+    - A piece of a row ("n" of "n = 1") goes with the small signs beside it.
+    - Limits over and under a sum, an integral or "lim", the numerator of a
+      small fraction: to the nearest word or formula above or below, not
+      farther than a letter is high.
+    - A bar goes to the one word it covers.
+    - A letter beside a picture is its label.
+    What is farther off, or as small as a speck, is left alone."""
+    w, h = boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1]
+    words = [(ln, wd) for r in out for ln in r.lines for wd in ln.words]
+    blocks = [r for r in out if not r.is_text]
+    placed = np.zeros(len(boxes), dtype=bool)
+    for _ln, wd in words:
+        for g in wd.glyphs:
+            placed[g.components] = True
+    cx, cy = (boxes[:, 0] + boxes[:, 2]) / 2, (boxes[:, 1] + boxes[:, 3]) / 2
+    for r in blocks:
+        x0, y0, x1, y1 = r.box
+        placed |= (cx >= x0) & (cx <= x1) & (cy >= y0) & (cy <= y1)
+    size = np.maximum(w, h)
+    bar = (w >= 4 * h) & (w >= pm.char_lo)
+    free = np.nonzero(~placed & (size >= pm.char_lo / 2) & (h <= pm.char_hi) & ((w <= 2 * pm.char_hi) | bar))[0]
+    if not len(free) or not words and not blocks:
+        return
+
+    # rows of signs: "n -> oo", "i = 1"
+    group = {int(c): {int(c)} for c in free}
+    for i, a in enumerate(free):
+        for b in free[i + 1:]:
+            if _same_row(boxes[a], boxes[b]) and max(
+                    boxes[a][0] - boxes[b][2], boxes[b][0] - boxes[a][2]) <= pm.letter_gap + pm.char_lo / 2:
+                both = group[int(a)] | group[int(b)]
+                for c in both:
+                    group[c] = both
+    groups = list({min(g): sorted(g) for g in group.values()}.values())
+    wb = np.array([wd.box for _ln, wd in words], dtype=np.float64).reshape(-1, 4)
+
+    def glyphs_at(k, box, slack=0.0):
+        return [g for g in words[k][1].glyphs if min(g.box[2], box[2]) - max(g.box[0], box[0]) > -slack]
+
+    def beside(box):
+        """The word whose small signs go on in the row of `box`."""
+        for k in np.nonzero((wb[:, 1] < box[3]) & (wb[:, 3] > box[1]) & (wb[:, 0] <= box[2] + pm.char_lo)
+                            & (wb[:, 2] >= box[0] - pm.char_lo))[0]:
+            base = words[k][0].baseline_at((box[0] + box[2]) / 2)
+            for q in (boxes[c] for g in words[k][1].glyphs for c in g.components if c < len(boxes)):
+                # signs off the line of text: over it or under it
+                off = q[3] <= base - pm.char_lo or q[1] >= base
+                if off and _same_row(q, box) and q[3] - q[1] <= pm.char_h and max(
+                        q[0] - box[2], box[0] - q[2]) <= pm.letter_gap + pm.char_lo / 2:
+                    return int(k)
+        return None
+
+    def takes_limits(k, near, box):
+        """Can the word have a sign over or under it at these glyphs? 2: a sum,
+        a union, a fraction bar; 1: "lim", a word with mathematical signs; 0: prose."""
+        middle = (box[0] + box[2]) / 2
+        for q in (boxes[c] for g in near for c in g.components if c < len(boxes)):
+            wide, high = q[2] - q[0], q[3] - q[1]
+            at = abs((q[0] + q[2]) / 2 - middle) <= pm.char_lo / 2
+            if at and (high > 1.2 * pm.char_h and wide >= pm.char_lo and high > 1.3 * words[k][0].x_height
+                       and len(words[k][1].glyphs) <= 2 or wide >= 4 * high and wide >= box[2] - box[0]):
+                return 2
+        parts = [boxes[c] for g in words[k][1].glyphs for c in g.components if c < len(boxes)]
+        letters = [q for q in parts if q[3] - q[1] >= pm.char_lo]
+        if len(letters) <= 4 and abs((words[k][1].box[0] + words[k][1].box[2]) / 2 - middle) <= pm.char_lo:
+            return 1
+        return int(any(q[2] - q[0] >= max(4 * (q[3] - q[1]), pm.char_lo / 2)
+                       or q[3] - q[1] >= max(4 * (q[2] - q[0]), 1.2 * pm.char_h) for q in parts))
+
+    def over_or_under(box, limit, share, prose=False):
+        """The word (its index) or block nearest above or below `box`; a sum or
+        a fraction bar before others. Prose has only bars over it."""
+        best = None
+        width = box[2] - box[0]
+        for k in np.nonzero((wb[:, 0] < box[2]) & (wb[:, 2] > box[0])
+                            & (wb[:, 1] - box[3] <= limit) & (box[1] - wb[:, 3] <= limit))[0]:
+            near = glyphs_at(k, box)
+            near = [g for g in near if g.box[3] - g.box[1] >= pm.char_lo / 2 or g.box[2] - g.box[0] >= pm.char_lo / 2]
+            if not near:
+                continue
+            u = _union([g.box for g in near])
+            if min(u[2], box[2]) - max(u[0], box[0]) < share * width:
+                continue
+            gap = max(min(max(g.box[1] - box[3], box[1] - g.box[3]) for g in near), 0)
+            rank = 1 if prose else takes_limits(k, near, box)
+            if gap <= limit and rank and size_of(box) >= words[k][0].x_height / 2 and (
+                    best is None or (-rank, gap) < best[:2]):
+                best = -rank, gap, int(k)
+        for r in blocks:
+            if r.kind == "formula":
+                x0, y0, x1, y1 = r.box
+                gap = max(y0 - box[3], box[1] - y1, 0)
+                if min(x1, box[2]) - max(x0, box[0]) >= share * width and gap <= limit and (
+                        best is None or (-1, gap) < best[:2]):
+                    best = -1, gap, r
+        return best and best[2]
+
+    def size_of(box):
+        return max(box[2] - box[0], box[3] - box[1])
+
+    for ids in groups:
+        box = _union(boxes[ids])
+        home = None
+        if box[2] - box[0] >= 4 * (box[3] - box[1]) and box[3] - box[1] <= pm.char_lo / 2:
+            home = over_or_under(box, pm.char_h / 2, 0.8, prose=True)
+            if box[2] - box[0] > pm.char_hi and isinstance(home, int) and box[1] > words[home][1].box[1]:
+                home = None  # a long rule under a word parts the footnotes
+        elif max(size[c] for c in ids) >= pm.char_h / 2:
+            home = beside(box)
+            if home is None:
+                home = over_or_under(box, pm.char_h, 0.5)
+            if home is None and max(h[c] for c in ids) >= pm.char_lo:  # a picture's label
+                for r in blocks:
+                    if r.kind in ("image", "chart") and max(r.box[0] - box[2], box[0] - r.box[2]) <= pm.word_gap_hi \
+                            and min(r.box[3], box[3]) - max(r.box[1], box[1]) >= (box[3] - box[1]) / 2:
+                        home = r
+                        break
+        if home is None:
+            continue
+        if not isinstance(home, int):
+            grown = _union([home.box, box])
+            if not any(_box_overlap(grown, q.box) > _box_overlap(home.box, q.box) for q in out if q is not home):
+                home.box = grown
+            continue
+        ln, wd = words[home]
+        # one glyph with the signs they belong to: never parted
+        own = glyphs_at(home, box) or [min(wd.glyphs, key=lambda g: max(g.box[0] - box[2], box[0] - g.box[2]))]
+        own[0].components = [c for g in own for c in g.components] + [int(c) for c in ids]
+        own[0].box = tuple(int(v) for v in _union([g.box for g in own] + [box]))
+        wd.glyphs = [g for g in wd.glyphs if not any(g is q for q in own[1:])]
+        wd.box = tuple(int(v) for v in _union([g.box for g in wd.glyphs]))
+        wb[home] = wd.box
+        ln.box = _union([q.box for q in ln.words])
+    for r in out:
+        if r.is_text and r.lines:
+            r.box = _union([r.box] + [ln.box for ln in r.lines])
+
+
+def _box_overlap(a, b) -> float:
+    return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
 def _under_word(piece, own, lines, me, boxes, hs, x: float, pm: PageMetrics):
@@ -4836,6 +4988,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _contents_entries(out, spaced_fence)
     _specks_beside_text(out)
     _specks_after_hyphens(out)
+    _adopt_small_ink(out, boxes, pm)  # (before a cut makes new components)
     _part_touching_hyphens(out, labels)
     if any(r.kind == "formula" for r in out):
         from page_segmentation.formulas import formula_rows

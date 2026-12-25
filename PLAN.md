@@ -520,6 +520,11 @@ Next, in this order:
     letter's width (two letters can touch while another is broken), and a letter the reader saw as one whole glyph is
     that glyph ("uvelichivae-t"). Numbers parted after a "1" ("1 ,942", "1 1") are joined: about 150 in the eight books.
     Next: archimedes1 228 (small table), numerators and brackets lost in littlewood1990 (85, 88, 112, 113, 133, 139).
+41e. (done 2026-12-25) `_adopt_small_ink`: small signs left over when the layout is finished go to the sum, integral,
+    "lim", fraction bar, formula or word they stand at (about 90 in the eight books; lost ink of kolmogorov 103 -> 41).
+    Recovery finds digits printed in pieces (chapter numbers of archimedes1) and a lone letter beside one formula.
+    A hyphen after a single letter ("r-") stays. Left: labels beside pictures, matrix brackets (functions 26),
+    kolmogorov 534 (index columns), "[" of littlewood1990 133. Next: archimedes1 228 (small table).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

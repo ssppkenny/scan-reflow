@@ -85,6 +85,8 @@ def is_own_hyphen(left: str, right: str, words: dict[str, int] | None = None) ->
     """
     words = _words() if words is None else words
     left, right = left.lower(), right.lower()
+    if len(left) == 1:  # "r-отклонение": no printer parts a single letter
+        return True
     if left == right and len(left) > 2:  # a doubled word ("синее-синее")
         return True
     if "-" in left or "-" in right:  # "one-" + "to-one": the two pieces at the line's end decide

@@ -2332,3 +2332,48 @@ def test_a_number_stays_whole_after_its_narrow_one():
     assert join([word, word, word, word], [20, 9, 20]) == [3, 3, 3, 3]  # no digit "1"
     of = [Glyph((0, 80, 18, 100), [0]), digit(20)]
     assert join([word, of, [digit(41)], word, word], [20, 14, 20, 21]) == [3, 2, 1, 3, 3]  # "of l"
+
+
+def _adopted(*signs, word=((100, 80, 110, 100), (114, 80, 118, 100), (122, 80, 142, 100)), kind="text"):
+    """The boxes of a word (or formula) after `signs` were offered to it."""
+    from types import SimpleNamespace
+
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _adopt_small_ink, _union
+
+    boxes = np.array(list(word) + list(signs))
+    box = _union(boxes[:len(word)])
+    if kind == "text":
+        words = [Word(box, [Glyph(b, [k]) for k, b in enumerate(word)])]
+        region = RegionLayout(box, "text", 1.0, True, [Line(box, (0.0, 100.0), 14.0, words)], 40.0)
+    else:
+        region = RegionLayout(box, kind, 1.0, False)
+    pm = SimpleNamespace(char_lo=14, char_h=18, char_hi=40, letter_gap=5, word_gap_hi=25, pitch=40)
+    _adopt_small_ink([region], boxes, pm)
+    if kind == "text":
+        assert region.box == region.lines[0].box == words[0].box
+        placed = sorted(c for g in words[0].glyphs for c in g.components)
+        return len(placed) - len(word), len(words[0].glyphs)
+    return tuple(int(v) for v in region.box)
+
+
+def test_limits_go_with_their_sign():
+    limits = [(100, 106, 110, 116), (114, 109, 126, 113), (130, 106, 142, 116)]  # "n -> oo" under "lim"
+    assert _adopted(*limits) == (3, 1)  # one glyph: never parted
+    assert _adopted((116, 130, 126, 140)) == (0, 3)  # farther than a letter is high
+    assert _adopted((119, 104, 123, 108)) == (0, 3)  # a speck
+    prose = [(100 + 24 * k, 80, 118 + 24 * k, 100) for k in range(7)]
+    assert _adopted((172, 104, 182, 114), word=prose) == (0, 7)  # dirt under an ordinary word
+    assert _adopted((124, 74, 166, 77), word=prose)[0] == 1  # a bar over letters
+    assert _adopted((104, 104, 236, 107), word=prose)[0] == 0  # the rule over the footnotes
+
+
+def test_limits_make_the_formula_higher():
+    formula = [(100, 60, 400, 120)]
+    assert _adopted((110, 124, 120, 136), word=formula, kind="formula") == (100, 60, 400, 136)
+    assert _adopted((110, 160, 120, 172), word=formula, kind="formula") == (100, 60, 400, 120)
+
+
+def test_a_single_letter_before_a_hyphen_keeps_it():
+    from page_segmentation.syllables import is_own_hyphen
+
+    assert is_own_hyphen("r", "отклонениями", {}) and not is_own_hyphen("от", "клонениями", {})
