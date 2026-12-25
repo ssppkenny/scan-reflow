@@ -1709,6 +1709,28 @@ def test_a_word_at_the_right_edge_of_a_formulas_row_is_its_number():
     assert [r.kind for r in out] == ["text", "formula", "formula_number", "text", "text"]
 
 
+def test_the_whole_first_row_is_a_running_head():
+    from page_segmentation.textlayout import Glyph, Line, RegionLayout, Word, _text_to_furniture
+
+    def text(x0, y, x1, n=1, h=20):
+        w = (x1 - x0) / (2 * n)
+        g = [Glyph((x0 + 2 * w * i, y, x0 + 2 * w * i + w, y + h), []) for i in range(n)]
+        return RegionLayout((x0, y, x1, y + h), "text", 1.0, True,
+                            [Line((x0, y, x1, y + h), (0.0, y + h), 20.0, [Word((x0, y, x1, y + h), g)])])
+
+    def kinds(*head):
+        out = [*head, text(0, 60, 900, 40), text(0, 100, 900, 40)]
+        _text_to_furniture(out)
+        return [r.kind for r in out]
+    chapter = RegionLayout((820, -2, 900, 24), "formula_number", 1.0, False)
+    formula = RegionLayout((250, 0, 650, 26), "formula", 1.0, False)
+    assert kinds(text(0, 0, 60, 3, 26), text(250, 0, 650, 20), chapter) == ["number", "header", "header", "text", "text"]
+    # the page number is not readable: a line between two narrower pieces
+    assert kinds(text(0, 0, 60), text(250, 0, 650, 20), chapter)[:3] == ["header"] * 3
+    # a word, a formula and its number
+    assert kinds(text(0, 0, 60), formula, chapter)[:3] == ["text", "formula", "formula_number"]
+
+
 def test_a_formula_between_two_lines_parts_their_block():
     from page_segmentation.textlayout import Line, RegionLayout, _split_around_formulas
 

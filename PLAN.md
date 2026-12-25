@@ -475,6 +475,10 @@ Next, in this order:
     single letter ("и") at the text's left edge between two formulas is a word; a word at the right edge of a formula's
     row is its number. 47 pages in six books; kolmogorov lost 131 -> 111, parted 329 -> 314, order 82 -> 76.
     dvurog 174: three formula pictures now before a short paragraph instead of after it. Left: 9 lone letters (121, 156...).
+40t. (done 2026-12-25) Running heads: the whole first row counts, also pieces labelled a formula or its number
+    ("[Ch. I"); a line of text between two narrower, parted pieces is a head whatever its number looks like; specks
+    beside a page number do not count. kolmogorov about 245 pages, loose 2033 -> 1989, parted 314 -> 297; nothing worse.
+    Left: about 10 kolmogorov pages (60: the number boxed with the paragraph).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

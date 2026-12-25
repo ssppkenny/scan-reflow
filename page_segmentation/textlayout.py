@@ -2852,7 +2852,10 @@ def _furniture_to_text(out: list, height: int) -> None:
 
 
 def _is_page_number(glyphs: list[Glyph], x_height: float) -> bool:
-    """One to four glyphs on one line, all of one height, taller than "x"."""
+    """One to four glyphs on one line, all of one height, taller than "x"
+    (specks beside them do not count)."""
+    tall = max((g.box[3] - g.box[1] for g in glyphs), default=0)
+    glyphs = [g for g in glyphs if 4 * max(g.box[3] - g.box[1], g.box[2] - g.box[0]) > tall]
     if not 1 <= len(glyphs) <= 4:
         return False
     top, foot = [g.box[1] for g in glyphs], [g.box[3] for g in glyphs]
@@ -2865,7 +2868,9 @@ def _text_to_furniture(out: list) -> None:
     """Running heads and page numbers the detector took for text.
 
     - In the page's first row, a line beside a running head or a page number
-      is furniture too.
+      is furniture too; a piece of it may be labelled a formula ("[Ch. I").
+    - So is a first row of three parted pieces, a line of text between two
+      narrower ones ("§ 1]", the title, the page number in any state).
     - A first line with a page number at one end, parted from the rest by
       the line's widest gap (over twice the others), is a running head, also
       when the detector boxed it with the paragraph below.
@@ -2879,7 +2884,11 @@ def _text_to_furniture(out: list) -> None:
     x_height = float(np.median([ln.x_height for k in text for ln in out[k].lines]))
     first = min((ln.box for k in text for ln in out[k].lines), key=lambda b: b[1] + b[3])
     last = max((ln.box for k in text for ln in out[k].lines), key=lambda b: b[1] + b[3])
-    if any(not r.is_text and r.box[1] < first[1] for r in out):
+    # pieces of the first row the detector took for formulas
+    pieces = [k for k, r in enumerate(out) if not r.is_text and r.kind in ("formula", "formula_number")
+              and _same_row(r.box, first)
+              and r.box[3] - r.box[1] <= 2 * (first[3] - first[1])]
+    if any(not r.is_text and r.box[1] < first[1] and k not in pieces for k, r in enumerate(out)):
         first = None  # under a picture
     if any(not r.is_text and r.box[3] > last[3] for r in out):
         last = None
@@ -2899,13 +2908,22 @@ def _text_to_furniture(out: list) -> None:
 
     if first is not None:
         row = [k for k in text if _same_row(out[k].lines[0].box, first)]
-        known = any(out[k].kind in FURNITURE_KINDS for k in row)
+        ends = sorted(row + pieces, key=lambda k: out[k].box[0])
+        known = any(out[k].kind in FURNITURE_KINDS for k in row) or len(ends) > 1 and any(
+            out[k].is_text and len(out[k].lines) == 1 and _is_page_number(
+                [g for w in out[k].lines[0].words for g in w.glyphs], x_height) for k in (ends[0], ends[-1]))
+        if len(ends) == 3 and out[ends[1]].is_text and all(len(out[k].lines) == 1 for k in row):
+            (a0, _, a1, _), (m0, _, m1, _), (b0, _, b1, _) = (out[k].box for k in ends)
+            known = known or min(m0 - a1, b0 - m1) > 2 * x_height and max(a1 - a0, b1 - b0) < m1 - m0
+        if known and all(len(out[k].lines) == 1 for k in row):
+            for k in pieces:
+                out[k] = RegionLayout(out[k].box, "header", out[k].score, False)
         for k in row:
             r = out[k]
             if r.kind in FURNITURE_KINDS:
                 continue
             head, rest = r.lines[0], r.lines[1:]
-            if not rest and known and len(row) > 1:
+            if not rest and known and len(ends) > 1:
                 out[k] = furniture(r, [head], "number" if _is_page_number(
                     [g for w in head.words for g in w.glyphs], x_height) else "header")
             elif len(row) == 1 and numbered(head):
