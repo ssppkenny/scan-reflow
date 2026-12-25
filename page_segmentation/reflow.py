@@ -869,7 +869,13 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             # the book's own line break inside a word (a verse keeps its lines)
             broken = cls != "verse" and (ri, li) != refs[-1] and ends_with_hyphen(ln)
             for wi, wd in enumerate(ln.words):
-                items.append((ri, li, wi, wd, ln, broken and wi == len(ln.words) - 1, (0, len(wd.glyphs))))
+                it = (ri, li, wi, wd, ln, broken and wi == len(ln.words) - 1, (0, len(wd.glyphs)))
+                if wi == 0 and wd.repeated and cls != "verse" and (ri, li) != refs[0]:
+                    # a sign printed at both sides of the line break ("x =" / "= y")
+                    if wd.repeated == len(wd.glyphs):
+                        continue
+                    it = _split_item(it, wd.repeated)[1]
+                items.append(it)
         if items:  # a long first word needs the room of the indent
             fw = items[0][3].box
             indent = min(indent, max(0.0, avail - (fw[2] - fw[0]) * zoom))

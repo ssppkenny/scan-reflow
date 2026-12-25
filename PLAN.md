@@ -479,6 +479,9 @@ Next, in this order:
     ("[Ch. I"); a line of text between two narrower, parted pieces is a head whatever its number looks like; specks
     beside a page number do not count. kolmogorov about 245 pages, loose 2033 -> 1989, parted 314 -> 297; nothing worse.
     Left: about 10 kolmogorov pages (60: the number boxed with the paragraph).
+40u. (done 2026-12-25) Signs printed twice at a line break ("x =" / "= y", in all four Russian books) are shown once:
+    `_repeated_signs` marks them (`Word.repeated`), the reflow leaves the second out inside a paragraph. 115 places
+    (kolmogorov 95), each looked at. Left: kolmogorov 129 (crooked "="), 187 (a sum's "n=1" between the lines).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

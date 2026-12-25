@@ -1731,6 +1731,54 @@ def test_the_whole_first_row_is_a_running_head():
     assert kinds(text(0, 0, 60), formula, chapter)[:3] == ["text", "formula", "formula_number"]
 
 
+def test_a_sign_repeated_after_the_line_break_is_shown_once():
+    from page_segmentation.reflow import reflow
+    from page_segmentation.textlayout import Glyph, Line, PageLayout, RegionLayout, Word, _repeated_signs
+
+    def layout(sign, glued=False, same=True):
+        """Two full lines: the first ends with `sign`, the second starts with it."""
+        labels, n = np.zeros((200, 1000), np.int32), 0
+
+        def glyph(x, y, m):
+            nonlocal n
+            n += 1
+            h, w = m.shape
+            labels[y:y + h, x:x + w][m] = n
+            return Glyph((x, y, x + w, y + h), [n - 1])
+
+        def word(x, y, parts):
+            g = [glyph(x + dx, y + dy, m) for dx, dy, m in parts]
+            b = np.array([q.box for q in g])
+            return Word((*b[:, :2].min(0).tolist(), *b[:, 2:].max(0).tolist()), g)
+        letter = (0, 0, np.ones((20, 15), bool))
+        lines = []
+        for y, x in ((20, 960), (60, 0)):
+            ws = [word(k, y, [letter, (20, 0, letter[2])]) for k in range(60, 900, 60)]
+            parts = sign if same or x else [(dx, dy, m[::-1]) for dx, dy, m in sign]
+            end = word(x, y, parts + ([(42, 0, letter[2])] if glued and not x else []))
+            ws = [*ws, end] if x else [end, *ws]
+            lines.append(Line((min(w.box[0] for w in ws), y, max(w.box[2] for w in ws), y + 20), (0.0, y + 20.0), 20.0, ws))
+        out = [RegionLayout((0, 20, 1000, 80), "text", 1.0, True, lines, 40.0)]
+        _repeated_signs(out, labels)
+        return PageLayout(1000, 200, out)
+    bar = np.ones((4, 36), bool)
+    equals = [(0, 4, bar), (0, 14, bar)]
+    lay = layout(equals)
+    assert [ln.words[0].repeated for ln in lay.regions[0].lines] == [0, 2]
+    shown = [(p.line, p.word) for p in reflow(lay, 500).placements]
+    assert (1, 0) not in shown and (0, len(lay.regions[0].lines[0].words) - 1) in shown
+    part = [p for p in reflow(layout(equals, glued=True), 500).placements if (p.line, p.word) == (1, 0)]
+    assert [p.glyphs for p in part] == [(2, 3)]  # the letter behind the sign stays
+    # "n=1": strokes shorter than its width
+    limit = np.zeros((14, 36), bool)
+    limit[:, :3] = limit[:, -3:] = limit[4:6, 12:24] = limit[9:11, 12:24] = True
+    assert layout([(0, 4, limit)]).regions[0].lines[1].words[0].repeated == 0
+    hook = np.tri(24, 36, dtype=bool)
+    assert layout([(0, 0, hook)]).regions[0].lines[1].words[0].repeated == 1
+    assert layout([(0, 0, hook)], same=False).regions[0].lines[1].words[0].repeated == 0
+    assert layout([(0, 0, np.ones((20, 22), bool))]).regions[0].lines[1].words[0].repeated == 0  # as wide as a letter
+
+
 def test_a_formula_between_two_lines_parts_their_block():
     from page_segmentation.textlayout import Line, RegionLayout, _split_around_formulas
 

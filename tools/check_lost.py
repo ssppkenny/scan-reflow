@@ -82,6 +82,10 @@ def check_page(book: str, i: int) -> dict:
         comps = [c for ln in r.lines for wd in ln.words for g in wd.glyphs for c in g.components]
         if r.kind in FURNITURE_KINDS and comps:
             furniture[np.asarray(comps)] = True
+    for r in layout.regions:  # left out on purpose: the sign repeated at a line start
+        for ln in r.lines:
+            for g in ln.words[0].glyphs[:ln.words[0].repeated] if ln.words else ():
+                kept[np.asarray(g.components, dtype=np.int64)] = True
     for p in res.placements:
         if p.word >= 0:
             # a word shows the ink inside the box cut from the page: a piece

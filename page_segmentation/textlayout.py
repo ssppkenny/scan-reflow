@@ -60,6 +60,7 @@ class Word:
     hyphen_breaks: tuple[int, ...] = ()  # those of them right after the word's own hyphen ("so-called")
     flush_right: bool = False  # the page number of a contents entry
     own_hyphen: bool = False  # the hyphen it ends with at a line end is part of the word ("что-то")
+    repeated: int = 0  # so many first glyphs repeat the sign the printed line above ends with
 
 
 @dataclass
@@ -3909,6 +3910,60 @@ def _part_touching_hyphens(out: list[RegionLayout], labels: np.ndarray) -> None:
         cut_glyph(wd, len(wd.glyphs) - 1, x1 - n, labels)
 
 
+def _repeated_signs(out: list[RegionLayout], labels: np.ndarray) -> None:
+    """Mark the signs printed twice where a formula goes on in the next line.
+
+    Russian books end the line with "=" and start the next one with it again;
+    set in one row there must be one. A flat sign ("=", a minus), longer than
+    a hyphen, is known by its size and strokes of nearly full length
+    (0.95 of its width in 169 of 170 signs; an "n=1" under a sum: 0.90). Any other sign must look the same, be
+    wider than the one-letter words ("и" before "и", at most 1.2 x-heights;
+    signs from 1.4 on, in five books), and be a word by itself in one line.
+    """
+    from page_segmentation.layout import FURNITURE_KINDS
+
+    def sign(glyphs):
+        """The strokes one above the other at the start of `glyphs`: their box and number."""
+        box, n = glyphs[0].box, 1
+        for g in glyphs[1:]:
+            if 2 * (min(box[2], g.box[2]) - max(box[0], g.box[0])) <= max(box[2] - box[0], g.box[2] - g.box[0]):
+                break
+            box, n = _union([box, g.box]), n + 1
+        return tuple(int(v) for v in box), n
+
+    def ink(box, glyphs):
+        x0, y0, x1, y1 = box
+        return np.isin(labels[y0:y1, x0:x1], [c + 1 for g in glyphs for c in g.components])
+
+    def picture(box, glyphs):
+        m = ink(box, glyphs)
+        return cv2.resize(m.astype(np.float32), (24, 24), interpolation=cv2.INTER_AREA).ravel()
+
+    lines = [ln for r in out if r.is_text and r.kind not in FURNITURE_KINDS for ln in r.lines if ln.words]
+    if not lines:
+        return
+    xh = float(np.median([ln.x_height for ln in lines]))
+    for prev, ln in zip(lines, lines[1:]):
+        end, start = prev.words[-1].glyphs, ln.words[0].glyphs
+        (a, na), (b, nb) = sign(end[::-1]), sign(start)
+        aw, ah, bw, bh = a[2] - a[0], a[3] - a[1], b[2] - b[0], b[3] - b[1]
+        if min(aw, bw) < xh or max(abs(aw - bw), abs(ah - bh)) > 0.15 * max(aw, bw) + 1:
+            continue
+        if len(prev.words) == 1 and na == len(end) or len(ln.words) == 1 and nb == len(start):
+            continue  # a line of nothing else: a stroke of a drawing, dirt
+        if 2 * max(ah, bh) <= min(aw, bw):
+            if min(ink(a, end[-na:]).mean(axis=1).max(), ink(b, start[:nb]).mean(axis=1).max()) < 0.92:
+                continue
+        else:
+            alone = na == len(end) or nb == len(start)
+            if not alone or min(aw, bw) < 1.3 * xh:
+                continue
+            pa, pb = picture(a, end[-na:]), picture(b, start[:nb])
+            if not (pa.std() > 0 and pb.std() > 0 and np.corrcoef(pa, pb)[0, 1] > 0.75):
+                continue
+        ln.words[0].repeated = nb
+
+
 def analyze_page(gray: np.ndarray, regions: list[Region],
                  second_pass: bool = False) -> tuple[PageLayout, np.ndarray]:
     """Build the :class:`PageLayout` of a (straightened) page.
@@ -4193,4 +4248,6 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
                 r.rows = [_moved(row, x0, y0) for row in formula_rows(own, (0, 0, x1 - x0, y1 - y0), pm.char_h)]
     _split_around_formulas(out)
     order = _order_with_captions(out)
-    return PageLayout(w, h, [out[i] for i in order]), labels
+    out = [out[i] for i in order]
+    _repeated_signs(out, labels)
+    return PageLayout(w, h, out), labels

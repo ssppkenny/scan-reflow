@@ -87,7 +87,10 @@ def measure(layout, res) -> dict:
             rows.append([(p, key)])
     for (ri, li), _ in par.items():
         for wi, wd in enumerate(layout.regions[ri].lines[li].words):
-            out["missing"] += sorted(placed.get((ri, li, wi), [])) != list(range(len(wd.glyphs)))
+            shown = sorted(placed.get((ri, li, wi), []))
+            # (a sign printed again after a line break is left out on purpose)
+            out["missing"] += shown not in (list(range(len(wd.glyphs))),
+                                            list(range(wd.repeated if wi == 0 else 0, len(wd.glyphs))))
     for row, after in zip(rows, rows[1:]):
         if not row or not after or row[0][1] is None or row[0][1] != after[0][1]:
             continue  # the paragraph's last row
