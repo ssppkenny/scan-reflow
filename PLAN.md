@@ -485,6 +485,11 @@ Next, in this order:
 40v. (done 2026-12-25) Lines of nothing but limits ("k=1", "n -> oo") go to the line of their sign (`_limit_lines`):
     centred close to a sign taller than letters, or under one word in smaller letters. 122 lines, each looked at;
     kolmogorov parted 297 -> 254, neighbours 55 -> 43, order 75 -> 70. Left: functions 110 ("t|n").
+40w. (done 2026-12-25) Large brackets around a union with limits go to their line (`_attach_brackets`; were dropped as
+    frames); a letter right outside the column's edge belongs to its line ("[" of "[10]"), and check-lost reports such
+    letters instead of taking them for margin dirt; right-aligned numbers start list entries (`_hangs`). Worse:
+    archimedes 249 (a blot in a line), littlewood 35. Left: functions 26 (matrix in a line), kolmogorov 7 (contents).
+    Next: first run of archimedes1 on this commit, score reported before any change.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

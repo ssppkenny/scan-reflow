@@ -731,7 +731,9 @@ def _grow_along_rows(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
         text = [i for i in text if not regions[i].is_text]  # nor has it a line to complete
     ex0, ex1 = (min(b[0] for b in tx), max(b[2] for b in tx)) if tx else (0, int(boxes[:, 2].max()))
     cxs = (boxes[:, 0] + boxes[:, 2]) / 2.0
-    free = set(np.nonzero((owner < 0) & (cxs >= ex0) & (cxs <= ex1))[0].tolist())
+    # (a letter right at the column's edge is not in the margin: the "[" of "[10]")
+    slack = np.where((hs >= pm.char_lo) & (hs <= 2 * pm.char_hi) & (boxes[:, 2] - boxes[:, 0] <= 2 * pm.char_h), pm.char_h, 0)
+    free = set(np.nonzero((owner < 0) & (cxs >= ex0 - slack) & (cxs <= ex1 + slack))[0].tolist())
 
     def beyond(c, ri):
         """Is piece `c` outside the box of region `ri`, in another text
@@ -1429,6 +1431,40 @@ def _attach_limits(built, owner, boxes, hs, pm: PageMetrics) -> set[int]:
     for c, (bi, li) in home.items():
         built[bi][3][li] = list(built[bi][3][li]) + [c]
     return set(home)
+
+
+def _attach_brackets(built, regions, owner, boxes, hs, labels, pm: PageMetrics) -> None:
+    """Give a large bracket in a text line ("m(U A)" around a union with its
+    limits) to that line (in place): it is taller than a line and was left
+    out as a frame. The line runs through its middle, with a letter next to
+    it on its inner side.
+    """
+    from page_segmentation.formulas import _bracket
+
+    placed = {int(c) for _r, _ids, _rm, lc, _g in built for l in lc for c in l}
+    reach = max(pm.word_gap_hi, pm.char_h)
+    for c in np.nonzero(hs > pm.char_hi)[0]:
+        c = int(c)
+        x0, y0, x1, y1 = (int(v) for v in boxes[c])
+        if c in placed or owner[c] >= 0 and not regions[owner[c]].is_text or 2 * (x1 - x0) > y1 - y0:
+            continue
+        side = _bracket(labels[y0:y1, x0:x1] == c + 1, pm.char_h)
+        if not side:
+            continue
+        mid, best = (y0 + y1) / 2, None
+        for _r, _ids, rm, lc, _geo in built:
+            for l in lc:
+                lb = boxes[l]
+                gap = lb[:, 0] - x1 if side > 0 else x0 - lb[:, 2]
+                beside = (gap >= -(x1 - x0) / 2) & (gap <= reach) & (hs[l] >= rm.char_lo)
+                if not beside.any():
+                    continue
+                off = abs(float(np.median((lb[beside, 1] + lb[beside, 3]) / 2)) - mid)
+                if off <= pm.char_h and (best is None or off < best[0]):
+                    best = off, l, lc
+        if best is not None:
+            _off, l, lc = best
+            lc[next(i for i, q in enumerate(lc) if q is l)] = list(l) + [c]
 
 
 def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
@@ -4236,6 +4272,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
             return analyze_page(gray, found + missed, second_pass=True)
     _rescue_marks(built, owner, boxes, hs, pm)
     limits = _limit_lines(built, boxes, hs, pm)
+    _attach_brackets(built, regions, owner, boxes, hs, labels, pm)
     limits |= _attach_limits(built, owner, boxes, hs, pm)
 
     for r, comp_ids, rm, line_comps, geo in built:

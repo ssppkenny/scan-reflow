@@ -1803,6 +1803,22 @@ def test_a_line_of_limits_goes_to_the_line_of_its_signs():
     assert moved((295, 126, 307, 146), (309, 126, 325, 146), (328, 126, 345, 146), sign=lim) == (0, 3)
 
 
+def test_right_aligned_numbers_start_the_entries_of_a_list():
+    from page_segmentation.reflow import _flow
+    from page_segmentation.textlayout import Line, PageLayout, RegionLayout, Word
+
+    def line(k, x, x1, mark):
+        y, xs = 40 * k, ([x] if mark else []) + list(range(90, x1 - 40, 50))
+        ws = [Word((a, y, a + (30 if mark and not i else 40), y + 20), []) for i, a in enumerate(xs)]
+        return Line((xs[0], y, ws[-1].box[2], y + 20), (0.0, y + 20.0), 20.0, ws)
+    # (start, end, has a mark): "[8]", "[9]" start further right than "[10]", "[11]"
+    rows = [(25, 900, 1), (90, 900, 0), (25, 900, 1), (90, 400, 0), (5, 900, 1), (90, 900, 0), (90, 500, 0),
+            (5, 900, 1), (90, 300, 0), (25, 900, 1), (25, 900, 1), (90, 600, 0)]
+    region = RegionLayout((0, 0, 900, 500), "text", 1.0, True, [line(k, *r) for k, r in enumerate(rows)], 40.0)
+    flow = _flow(PageLayout(1000, 600, [region]), False, 12.0)
+    assert [f[2][0][1] for f in flow] == [k for k, r in enumerate(rows) if r[2]]
+
+
 def test_a_formula_between_two_lines_parts_their_block():
     from page_segmentation.textlayout import Line, RegionLayout, _split_around_formulas
 

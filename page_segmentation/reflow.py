@@ -483,6 +483,15 @@ def _column_edge(layout: PageLayout, ri: int, space: float) -> float:
     return float(next((u for u, v in zip(starts, starts[1:]) if v - u <= space), starts[0] if starts else a[0]))
 
 
+def _hangs(ln: Line, region: RegionLayout, space: float) -> bool:
+    """Does `ln` start with a mark set left of the text ("[5]"): its second word
+    starts where other lines of the region do? (Right-aligned numbers do not
+    all start at the column's edge.)"""
+    if len(ln.words) < 2 or ln.words[1].box[0] - ln.box[0] <= space:
+        return False
+    return sum(abs(l.box[0] - ln.words[1].box[0]) <= space / 2 for l in region.lines) > 1
+
+
 def _hanging_entries(layout: PageLayout, page_space: float, free_right, free_left) -> bool:
     """Is the page a list with hanging indents (an index)?
 
@@ -504,7 +513,7 @@ def _hanging_entries(layout: PageLayout, page_space: float, free_right, free_lef
         for prev, ln in zip(r.lines, r.lines[1:]):
             first = ln.words[0].box
             pairs += 1
-            at_edge = ln.box[0] - free_left(ln, left) <= space
+            at_edge = ln.box[0] - free_left(ln, left) <= space or _hangs(ln, r, space)
             if prev.box[2] + space + first[2] - first[0] <= free_right(prev, right):
                 short += 1
                 flush += at_edge
@@ -742,6 +751,7 @@ def _flow(layout: PageLayout, include_furniture: bool, page_space: float):
                 # had no room on the line above: otherwise it is a sub-entry)
                 width = max(l.box[2] for l in region.lines)  # not that of a title over both columns
                 if (prev is None or ln.box[0] - free_left(ln, _column_edge(layout, ri, space)) <= space
+                        or _hangs(ln, region, space)
                         or prev.box[2] + space + ln.words[0].box[2] - ln.words[0].box[0] <= min(right, width)
                         and not ends_with_hyphen(prev) and ln.box[1] + ln.box[3] > 2 * prev.box[3]):
                     flow.append(("para", cls, [(ri, li)]))

@@ -134,6 +134,12 @@ def check_page(book: str, i: int) -> dict:
         ex0 = min(r.box[0] for r in layout.regions)
         ex1 = max(r.box[2] for r in layout.regions)
         margin = (boxes[:, 2] <= ex0) | (boxes[:, 0] >= ex1)
+        # but not a letter beside a letter shown, in its row ("[" before "10]")
+        shown = boxes[kept & (bh >= letter_h / 2)]
+        for c in np.nonzero(margin & found & (bh >= letter_h) & (bh <= pitch) & (bw <= 2 * letter_h))[0]:
+            b = boxes[c]
+            row = 2 * (np.minimum(shown[:, 3], b[3]) - np.maximum(shown[:, 1], b[1])) > shown[:, 3] - shown[:, 1]
+            margin[c] = not (row & (np.maximum(shown[:, 0] - b[2], b[0] - shown[:, 2]) <= letter_h)).any()
     else:
         margin = np.zeros(n, dtype=bool)
     if not layout.regions:
