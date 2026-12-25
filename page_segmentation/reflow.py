@@ -47,14 +47,34 @@ class ReflowResult:
     placements: list[Placement]
 
 
+def _own_pitch(region: RegionLayout) -> float:
+    """Line pitch of a region with two or more lines: as measured, but at most
+    the usual distance of its lines (the region may have been cut out of a
+    larger box, and the pitch measured there)."""
+    base = [ln.baseline_at((ln.box[0] + ln.box[2]) / 2) for ln in region.lines]
+    steps = [b - a for a, b in zip(base, base[1:]) if b > a]
+    return min(region.line_pitch, float(np.median(steps))) if steps else region.line_pitch
+
+
 def _page_pitch(layout: PageLayout) -> float:
     """Median measured line pitch of the page (regions with two or more
     lines); without any, the median line height (lines set solid)."""
-    pitches = [r.line_pitch for r in layout.regions if r.is_text and r.line_pitch > 0 and len(r.lines) >= 2]
+    pitches = [_own_pitch(r) for r in layout.regions if r.is_text and r.line_pitch > 0 and len(r.lines) >= 2]
     if pitches:
         return float(np.median(pitches))
     hs = [ln.box[3] - ln.box[1] for r in layout.regions for ln in r.lines]
     return float(np.median(hs)) if hs else 1.0
+
+
+def _region_pitch(region: RegionLayout, page_pitch: float, page_xh: float) -> float:
+    """Line pitch of a region. One line has none of its own: what was measured
+    there is the distance to something it was once boxed with (a heading far
+    above it), so it is at most the page's, scaled up for larger print."""
+    if region.line_pitch <= 0:
+        return page_pitch
+    if len(region.lines) > 1:
+        return _own_pitch(region)
+    return min(region.line_pitch, page_pitch * max(1.0, region.lines[0].x_height / page_xh))
 
 
 def _word_gaps(lines) -> list[int]:
@@ -832,6 +852,7 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
     m = max(0, min(m, width // 4))
     avail = max(1, width - 2 * m)
     page_pitch = _page_pitch(layout)
+    page_xh = float(np.median([ln.x_height for r in layout.regions if r.is_text for ln in r.lines] or [1.0]))
     all_gaps = _word_gaps([ln for r in layout.regions for ln in r.lines])
     page_space = float(np.median(all_gaps)) if all_gaps else page_pitch / 2
     placements: list[Placement] = []
@@ -900,7 +921,7 @@ def reflow(layout: PageLayout, width: int, zoom: float = 1.0, margin: int | None
             prev_desc = None  # start below `y`, not on the baseline rhythm
         prev_class = cls
         r0 = layout.regions[refs[0][0]]
-        pitch = (r0.line_pitch if r0.line_pitch > 0 else page_pitch) * zoom
+        pitch = _region_pitch(r0, page_pitch, page_xh) * zoom
         space = _word_space(r0, page_space) * zoom
         # indent: how far the first line starts right of the column edge,
         # taken from the paragraph's second line, else the line before it

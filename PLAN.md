@@ -530,6 +530,12 @@ Next, in this order:
     the text); fewer false captions of formulas; page numbers in the middle of the column and sheet marks go to the footer.
     Left: the "1" of "n+1" over a sum on kolmogorov 130, a full stop taken for a hyphen on archimedes1 279.
     Next: first run of numbers_and_logic for the record only; the user reads the reflowed book and decides: fixes or app.
+41g. (done 2026-12-25) First run of numbers_and_logic at `eb64000`, for the record: lost 1, torn 14, word merges 247 (not
+    looked at), order 3, joined 1, parted 8, shrunk or cut 16 (194 pages). The user read the whole reflowed book: one real
+    problem, page 10 (rows 500 px apart). Fixed for all books: a single line takes the page's line pitch, a block with more
+    lines at most the usual distance of its lines (65 pages had clearly too much space, none got longer).
+    Known: words jumping off the baseline where printed lines bend (pages 37, 79, 92, 101), hyphens left inside words
+    (27, 58), the big first letter of a chapter stands on its own row (5, 10, 163). Next: Android trial.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

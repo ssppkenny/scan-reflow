@@ -2444,3 +2444,17 @@ def test_a_displayed_line_ends_its_paragraph():
     short = ("text", [(20, 0, FULL), (20, 1, FULL), (20, 2, (4,))])
     after_short = _page_layout([short, ("text", [(140, 3, (3,))]), ("text", [(20, 4, FULL), (20, 5, FULL)])])
     assert _paras(after_short) == [[(0, 0), (0, 1), (0, 2)], [(1, 0)], [(2, 0), (2, 1)]]
+
+
+def test_a_single_line_takes_the_line_spacing_of_the_page():
+    from page_segmentation.reflow import _region_pitch
+
+    page = _page_layout([("text", [(20, 0, FULL)]), ("text", [(20, k, FULL) for k in range(2, 5)])])
+    one, body = page.regions
+    one.line_pitch, body.line_pitch = 500.0, 44.0  # (measured up to a heading far above)
+    xh = one.lines[0].x_height
+    assert _region_pitch(one, 40.0, xh) == 40.0
+    assert _region_pitch(one, 40.0, xh / 1.5) == 60.0  # larger print
+    assert _region_pitch(body, 40.0, xh) == 40.0  # its lines are 40 apart
+    body.line_pitch = 38.0
+    assert _region_pitch(body, 40.0, xh) == 38.0
