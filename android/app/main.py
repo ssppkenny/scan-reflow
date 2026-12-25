@@ -1,14 +1,18 @@
 """Scan Reflow on the phone, technical trial: open a DjVu or PDF book and read it
-page by page, reflowed to the screen, with the time each step took."""
+screen by screen, reflowed to its width. A tap on the right or left turns the
+screen, so does a swipe; a tap in the middle shows the menu."""
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
 import threading
 import time
 import traceback
+from collections import OrderedDict
+from dataclasses import dataclass
 
 import flet as ft
 
@@ -16,27 +20,17 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # books copied here with adb are listed at the start
 PACKAGE = "io.github.ssppkenny.scan_reflow"
 BOOKS = [os.environ.get("SCAN_REFLOW_BOOKS", ""), f"/storage/emulated/0/Android/data/{PACKAGE}/files"]
-STRIP = 1600  # a reflowed page is shown in strips of at most this many pixels
-
-
-def strips(image, limit: int = STRIP):
-    """Cut a tall page image between rows of text."""
-    import numpy as np
-
-    blank = (image < 160).sum(axis=1) == 0
-    y, n = 0, len(image)
-    while y < n:
-        e = min(n, y + limit)
-        if e < n:
-            free = np.nonzero(blank[y + limit // 2:e])[0]
-            if len(free):
-                e = y + limit // 2 + int(free[-1]) + 1
-        yield image[y:e]
-        y = e
-
-
 WORDS = 5  # the text size a book starts with: about as many words in a row
+BACK, FORWARD = 0.25, 0.55  # a tap left of the first turns back, right of the second on; between: the menu
 FEWEST = 8  # the largest text: a row is this many x-heights wide, about as many letters
+
+
+@dataclass
+class Page:
+    screens: list  # page_segmentation.screens.Screen
+    images: list[bytes]  # a PNG of each
+    least: float  # the smallest useful `columns` on this page
+    spent: str  # the time each step took
 
 
 class Reader:
@@ -56,6 +50,7 @@ class Reader:
         self.start_seconds = time.perf_counter() - t
         self.session = None
         self.lock = threading.Lock()
+        self._ready: OrderedDict = OrderedDict()  # pages cut into screens, the last ones used
 
     def open(self, path: str, known: dict) -> tuple[float, int]:
         """Open a book; `known`: what the shelf remembers of it. Returns the
@@ -65,6 +60,7 @@ class Reader:
             language = self.languages.DEFAULT
         with self.lock:
             t = time.perf_counter()
+            self._ready.clear()
             self.session = self._session_class(self._open_document(path), self.detector, cache_pages=8,
                                                syllables=True, language=language, quarter_turns=known.get("turns"))
             turns = self.session.quarter_turns
@@ -76,6 +72,7 @@ class Reader:
         for part in self.languages.missing(language, self.data):
             self.languages.fetch(part, self.data, lambda done, name=part.name: progress(name, done))
         with self.lock:
+            self._ready.clear()
             self.session.set_language(language)
 
     def usual_columns(self) -> float:
@@ -83,37 +80,57 @@ class Reader:
         with self.lock:
             return self.session.width_for_words(WORDS) or 0.5
 
-    def page(self, i: int, columns: float) -> tuple[list[bytes], dict, float]:
-        """PNG strips of page `i`, the timings, and the least useful `columns`:
-        the screen's width as part of the page's."""
+    def page(self, i: int, columns: float, shape: float) -> Page:
+        """Page `i` cut into screens; `columns`: the screen's width as part of
+        the page's, `shape`: its height divided by its width."""
+        key = (i, columns, round(shape, 3))
+        page = self._ready.get(key)  # (without waiting for a page being prepared)
+        if page is not None:
+            return page
+        with self.lock:
+            page = self._ready.get(key)
+            if page is None:
+                page = self._ready[key] = self._page(i, columns, shape)
+                while len(self._ready) > 8:
+                    self._ready.popitem(last=False)
+            return page
+
+    def _page(self, i: int, columns: float, shape: float) -> Page:
         import cv2
         import numpy as np
 
-        with self.lock:
-            s, times = self.session, {}
-            t = time.perf_counter()
-            s.page(i)
-            times["decode"] = time.perf_counter() - t
-            t = time.perf_counter()
-            a = s.segment(i)
-            times["analyse"] = time.perf_counter() - t
-            t = time.perf_counter()
-            s._find_syllables(a)
-            times["letters"] = time.perf_counter() - t
-            t = time.perf_counter()
-            wide = a.image.shape[1]
-            sizes = [ln.x_height for r in a.layout.regions for ln in r.lines for _ in ln.words]
-            least = min(1.0, FEWEST * float(np.median(sizes)) / wide) if sizes else 0.25
-            image = s.reflow(a, max(1, int(wide * max(columns, least))), 1.0)[1]
-            times["reflow"] = time.perf_counter() - t
-        if image.ndim == 3:
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        from page_segmentation.screens import cut_screens, screen_image
+
+        s, times = self.session, {}
+        t = start = time.perf_counter()
+        s.page(i)
+        times["decode"] = time.perf_counter() - t
         t = time.perf_counter()
-        out = [cv2.imencode(".png", p)[1].tobytes() for p in strips(image)]
-        times["png"] = time.perf_counter() - t
-        return out, times, least
+        a = s.segment(i)
+        times["analyse"] = time.perf_counter() - t
+        t = time.perf_counter()
+        s._find_syllables(a)
+        times["letters"] = time.perf_counter() - t
+        t = time.perf_counter()
+        wide = a.image.shape[1]
+        sizes = [ln.x_height for r in a.layout.regions for ln in r.lines for _ in ln.words]
+        least = min(1.0, FEWEST * float(np.median(sizes)) / wide) if sizes else 0.25
+        width = max(1, int(wide * max(columns, least)))
+        result, image = s.reflow(a, width, 1.0)
+        times["reflow"] = time.perf_counter() - t
+        t = time.perf_counter()
+        height = max(1, round(width * shape))
+        screens = cut_screens(result, height)
+        images = [cv2.imencode(".png", screen_image(image, x, height))[1].tobytes() for x in screens]
+        if not images:  # an empty page is a screen too
+            images = [cv2.imencode(".png", np.full((height, width), 255, np.uint8))[1].tobytes()]
+        times["screens"] = time.perf_counter() - t
+        spent = f"{time.perf_counter() - start:.2f} s (" + ", ".join(f"{k} {v:.2f}" for k, v in times.items()) + ")"
+        return Page(screens, images, least, spent)
 
 
+# a white pixel, before the first page
+EMPTY = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")
 DATA = os.environ.get("FLET_APP_STORAGE_DATA", HERE)  # kept when the app is updated
 
 
@@ -165,17 +182,24 @@ def main(page: ft.Page):
     page.bgcolor = ft.Colors.WHITE
     page.theme_mode = ft.ThemeMode.LIGHT
 
-    state = {"reader": None, "index": 0, "columns": 0.5, "least": 0.0, "ticket": 0, "path": ""}
+    state = {"reader": None, "path": "", "index": 0, "columns": 0.5, "ticket": 0,
+             "page": None, "screen": 0,  # the page on show, None while one is being read
+             "place": None,  # where the present screen begins: region, line, word
+             "size": None}
+    sized = threading.Event()  # the reading area's size is known
     shelf = Shelf()
-    text = ft.ListView(expand=True, spacing=0, padding=0)
-    info = ft.Text("Starting…", size=11, color=ft.Colors.GREY_700)
-    label = ft.Text("–", size=16)
-    busy = ft.ProgressRing(width=16, height=16, visible=True)
+    sheet = ft.Image(src=EMPTY, expand=True, fit=ft.BoxFit.CONTAIN, gapless_playback=True)
+    footer = ft.Text("Starting…", size=11, color=ft.Colors.GREY_700, expand=True, max_lines=2)
+    busy = ft.ProgressRing(width=12, height=12, stroke_width=2, visible=True)
+    title = ft.Text("", size=13, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
+    details = ft.Text("", size=10, color=ft.Colors.GREY_600)
+    where = ft.Text("–", size=14)
+    slider = ft.Slider(min=1, max=2, value=1, expand=True)
     picker = ft.FilePicker()
     page.services.append(picker)
 
     def say(message: str, working: bool = False):
-        info.value, busy.visible = message, working
+        footer.value, busy.visible = message, working
         page.update()
 
     def guarded(work):
@@ -187,41 +211,109 @@ def main(page: ft.Page):
                 say(traceback.format_exc()[-300:])
         return run
 
-    def show(i: int):
+    def put(k: int):
+        """Show screen `k` of the present page."""
+        now = state["page"]
+        state["screen"] = k = max(0, min(len(now.images) - 1, k))
+        sheet.src = now.images[k]
+        n = state["reader"].session.page_count
+        slider.max, slider.value = max(2, n), state["index"] + 1
+        where.value = f"{state['index'] + 1} / {n}"
+        details.value = now.spent
+        part = f" · {k + 1} of {len(now.images)}" if len(now.images) > 1 else ""
+        say(f"page {state['index'] + 1} / {n}{part}")
+        state["place"] = now.screens[k].place if now.screens else None
+        shelf.note(state["path"], page=state["index"], place=state["place"])
+
+    def show(i: int, at="first"):
+        """Turn to page `i`: its "first" or "last" screen, or the one with a place."""
         reader = state["reader"]
         if reader is None or reader.session is None:
             return
         n = reader.session.page_count
         state["index"] = i = max(0, min(n - 1, i))
         state["ticket"] += 1
-        ticket = state["ticket"]
-        label.value = f"{i + 1} / {n}"
-        say("Reading the page…", True)
+        ticket, state["page"] = state["ticket"], None
+        state["place"] = None if isinstance(at, str) else at
+        say(f"Reading page {i + 1}…", True)
 
         def work():
+            from page_segmentation.screens import screen_with
+
+            sized.wait(5)
+            wide, high = state["size"] or (page.width, page.height)
+            columns, shape = state["columns"], high / wide
             t = time.perf_counter()
-            images, times, state["least"] = reader.page(i, state["columns"])
-            total = time.perf_counter() - t
+            ready = reader.page(i, columns, shape)
             if ticket != state["ticket"]:
                 return  # the reader has turned on
-            text.controls = [ft.Image(src=b, width=page.width, fit=ft.BoxFit.FIT_WIDTH, gapless_playback=True)
-                             for b in images]
-            line = f"page {i + 1}: {total:.2f} s (" + ", ".join(f"{k} {v:.2f}" for k, v in times.items()) + ")"
-            log(line)
-            say(line)
-            page.run_task(text.scroll_to, offset=0, duration=0)
-            shelf.note(state["path"], page=i)
-            for k in (i + 1, i + 2):  # the next pages are ready when asked for
-                if k < n and ticket == state["ticket"]:
-                    t = time.perf_counter()
-                    _, times, _ = reader.page(k, state["columns"])
-                    log(f"ahead, page {k + 1}: {time.perf_counter() - t:.2f} s ("
-                        + ", ".join(f"{name} {v:.2f}" for name, v in times.items()) + ")")
+            log(f"page {i + 1}: shown after {time.perf_counter() - t:.2f} s, made in {ready.spent}")
+            state["page"] = ready
+            put({"first": 0, "last": len(ready.images) - 1}[at] if isinstance(at, str)
+                else screen_with(ready.screens, at))
+            for k in (i + 1, i + 2, i - 1):  # the next pages are ready when asked for
+                if 0 <= k < n and ticket == state["ticket"]:
+                    log(f"ahead, page {k + 1}: {reader.page(k, columns, shape).spent}")
 
         page.run_thread(guarded(work))
 
+    def show_again():
+        """The present place, after a change of size, language or shape."""
+        show(state["index"], state["place"] or "first")
+
+    def turn(step: int):
+        """The next screen or the one before, across pages."""
+        now = state["page"]
+        if now is None:
+            return  # a page is being read
+        k = state["screen"] + step
+        if 0 <= k < len(now.images):
+            put(k)
+        elif 0 <= state["index"] + step < state["reader"].session.page_count:
+            show(state["index"] + step, "first" if step > 0 else "last")
+        else:
+            say("This is the end of the book." if step > 0 else "This is the beginning of the book.")
+
+    def menu(on: bool):
+        bar.visible = on
+        page.update()
+
+    def on_tap(e):
+        if bar.visible:
+            menu(False)
+            return
+        x = e.local_position.x / (state["size"] or (page.width, 0))[0]
+        if x < BACK:
+            turn(-1)
+        elif x > FORWARD:
+            turn(1)
+        else:
+            menu(True)
+
+    def on_swipe(e):
+        if e.primary_velocity:
+            menu(False)
+            turn(1 if e.primary_velocity < 0 else -1)
+
+    def on_size(e):
+        size = (e.width, e.height)
+        if min(size) <= 0 or size == state["size"]:
+            return
+        first, state["size"] = state["size"] is None, size
+        sized.set()
+        if not first and state["reader"] and state["reader"].session:  # the phone was turned
+            show_again()
+
+    def on_slide(_e):
+        where.value = f"{round(slider.value)} / {state['reader'].session.page_count}" if state["path"] else "–"
+        page.update()
+
+    def on_slid(_e):
+        show(round(slider.value) - 1)
+
     def open_book(path: str):
-        state["path"] = path
+        state["path"], title.value = path, os.path.basename(path)
+        menu(False)
         say(f"Opening {os.path.basename(path)}…", True)
 
         def work():
@@ -241,7 +333,7 @@ def main(page: ft.Page):
                 shelf.note(path, columns=known["columns"])
                 log(f"text size: row = {known['columns']:.2f} of the page, {time.perf_counter() - t:.2f} s")
             state["columns"] = known["columns"]
-            show(known.get("page", 0))
+            show(known.get("page", 0), known.get("place") or "first")
 
         page.run_thread(guarded(work))
 
@@ -276,7 +368,7 @@ def main(page: ft.Page):
                     return
                 log(f"language {code}")
                 shelf.note(path, language=code)
-                show(state["index"])
+                show_again()
 
             page.run_thread(guarded(work))
 
@@ -293,28 +385,36 @@ def main(page: ft.Page):
             width=320, height=480, content=ft.ListView(tiles, spacing=0))))
 
     def zoom(factor: float):
+        now = state["page"]
+        if now is None:
+            return
         before = state["columns"]
         # (a page of larger letters may have been shown less enlarged than asked for)
-        state["columns"] = min(1.0, max(state["least"], max(before, state["least"]) / factor))
+        state["columns"] = min(1.0, max(now.least, max(before, now.least) / factor))
         if state["columns"] == before:
             say("The text cannot get larger." if factor > 1 else "The text cannot get smaller.")
             return
-        if state["path"]:
-            shelf.note(state["path"], columns=state["columns"])
-        show(state["index"])
+        shelf.note(state["path"], columns=state["columns"])
+        show_again()
 
+    slider.on_change, slider.on_change_end = on_slide, on_slid
+    bar = ft.Container(visible=False, bottom=0, left=0, right=0, padding=8, bgcolor=ft.Colors.GREY_100, content=ft.Column(
+        tight=True, spacing=0, controls=[
+            title, details,
+            ft.Row([slider, where]),
+            ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
+                ft.IconButton(ft.Icons.FOLDER_OPEN, icon_size=28, on_click=on_open),
+                ft.IconButton(ft.Icons.TRANSLATE, icon_size=28, on_click=on_language),
+                ft.IconButton(ft.Icons.TEXT_DECREASE, icon_size=28, on_click=lambda _e: zoom(1 / 1.15)),
+                ft.IconButton(ft.Icons.TEXT_INCREASE, icon_size=28, on_click=lambda _e: zoom(1.15)),
+            ]),
+        ]))
     page.add(ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
-        ft.Container(text, expand=True, bgcolor=ft.Colors.WHITE),
-        ft.Row([busy, ft.Container(info, expand=True)], height=30),
-        ft.Row(alignment=ft.MainAxisAlignment.SPACE_BETWEEN, controls=[
-            ft.IconButton(ft.Icons.FOLDER_OPEN, on_click=on_open),
-            ft.IconButton(ft.Icons.TRANSLATE, on_click=on_language),
-            ft.IconButton(ft.Icons.TEXT_DECREASE, on_click=lambda _e: zoom(1 / 1.15)),
-            ft.IconButton(ft.Icons.TEXT_INCREASE, on_click=lambda _e: zoom(1.15)),
-            label,
-            ft.IconButton(ft.Icons.CHEVRON_LEFT, icon_size=36, on_click=lambda _e: show(state["index"] - 1)),
-            ft.IconButton(ft.Icons.CHEVRON_RIGHT, icon_size=36, on_click=lambda _e: show(state["index"] + 1)),
-        ]),
+        ft.Stack(expand=True, controls=[
+            ft.GestureDetector(left=0, right=0, top=0, bottom=0, on_tap_up=on_tap, on_horizontal_drag_end=on_swipe,
+                               content=ft.Container(sheet, bgcolor=ft.Colors.WHITE, on_size_change=on_size)),
+            bar]),
+        ft.Container(ft.Row([footer, busy]), height=20, padding=ft.Padding.symmetric(horizontal=8)),
     ])))
 
     def start():
@@ -326,6 +426,7 @@ def main(page: ft.Page):
         if path:
             open_book(path)
         else:
+            menu(True)
             say("Open a DjVu or PDF book with the folder button.")
 
     page.run_thread(guarded(start))

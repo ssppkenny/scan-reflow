@@ -550,6 +550,10 @@ Next, in this order:
     on one sheet stay one page.
 41k. Text size per book: a new book starts with rows of about 5 words (`BookSession.width_for_words`, median of 3 sample
     pages; full rows of 16 books hold 4.4-5.0), the largest zoom is about 8 letters a row; both remembered per book.
+41l. Reading by screens as on a Kindle (`page_segmentation/screens.py`, `android/app/main.py`): a tap on the right or left
+    or a swipe turns the screen, a tap in the middle shows the menu (page slider, book, language, text size); rows are never
+    divided; the place (region, line, word) is kept per book and when the text size changes. A page's last screen can
+    be partly empty: the next page does not follow on it yet.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

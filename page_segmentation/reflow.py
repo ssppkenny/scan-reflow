@@ -1136,10 +1136,12 @@ def render(result: ReflowResult, gray: np.ndarray, labels: np.ndarray | None,
         text_labels = np.asarray(sorted({c + 1 for r in layout.regions for ln in r.lines
                                          for w in ln.words for g in w.glyphs
                                          for c in g.components}))
+    ink = None  # the page's usual ink tone, for hyphens to draw
     for p in result.placements:
         if p.hyphen_added and p.word < 0:
-            dark = gray <= cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]
-            ink = int(np.median(local[dark])) if dark.any() else 0
+            if ink is None:
+                dark = gray <= cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)[0]
+                ink = int(np.median(local[dark])) if dark.any() else 0
             dx0, dy0, dx1, dy1 = p.dst
             out[max(0, dy0):max(dy1, dy0 + 1), max(0, dx0):max(dx1, dx0 + 1)] = ink
             continue
