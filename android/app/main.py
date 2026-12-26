@@ -9,6 +9,7 @@ import os
 import sys
 import threading
 import time
+import tomllib
 import traceback
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -163,6 +164,15 @@ class Reader:
 # a white pixel, before the first page
 EMPTY = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==")
 DATA = os.environ.get("FLET_APP_STORAGE_DATA", HERE)  # kept when the app is updated
+
+
+def version() -> str:
+    """The version in pyproject.toml, which is packed with the app."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "pyproject.toml"), "rb") as f:
+            return tomllib.load(f)["project"]["version"]
+    except (OSError, KeyError, ValueError):
+        return ""
 
 
 def log(message: str) -> None:
@@ -494,6 +504,16 @@ def main(page: ft.Page):
             actions=[ft.TextButton("Cancel", on_click=lambda _e: page.pop_dialog()),
                      ft.TextButton("Remove", on_click=remove)]))
 
+    def on_about(_e):
+        page.show_dialog(ft.AlertDialog(
+            title=f"Scan Reflow {version()}",
+            content=ft.Text(
+                "Reads scanned books on a phone.\n\nFree software under the GNU General Public License, version 3: "
+                "you may pass it on and change it under its terms. It comes with no warranty.\n\n"
+                "It contains DjVuLibre, PDFium, Tesseract, OpenCV, ONNX Runtime, NumPy and other free software.\n\n"
+                "Source code and all licences:\ngithub.com/ssppkenny/scan-reflow", size=14, selectable=True),
+            scrollable=True, actions=[ft.TextButton("Close", on_click=lambda _e: page.pop_dialog())]))
+
     def on_language(_e):
         reader = state["reader"]
         if reader is None or reader.session is None:
@@ -581,7 +601,10 @@ def main(page: ft.Page):
     add = ft.FloatingActionButton(content="Add books", icon=ft.Icons.ADD, on_click=on_add, disabled=True)
     page.floating_action_button = add
     page.add(ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
-        ft.Container(ft.Text("Library", size=22, weight=ft.FontWeight.BOLD), padding=ft.Padding.only(left=12, top=8)),
+        ft.Container(ft.Row([
+            ft.Text("Library", size=22, weight=ft.FontWeight.BOLD, expand=True),
+            ft.IconButton(ft.Icons.INFO_OUTLINE, icon_color=ft.Colors.GREY_600, tooltip="About", on_click=on_about),
+        ]), padding=ft.Padding.only(left=12, top=8)),
         ft.Container(ft.Row([notice, notice_busy]), padding=ft.Padding.symmetric(horizontal=12, vertical=4)),
         shown,
     ])))

@@ -4,6 +4,18 @@ Reflows scanned books, including mathematics, for reading on a phone: a page
 is split into words, formulas and pictures, which are laid out again for a
 narrow screen. `PLAN.md` has the state of the work and the quality checks.
 
+## Android app
+
+The APK is under [Releases](https://github.com/ssppkenny/scan-reflow/releases):
+for phones with a 64-bit ARM processor and Android 7 or later. It opens DjVu and
+PDF files. How it is built: `android/README.md`.
+
+The source code here is under the Apache License 2.0. The APK contains
+DjVuLibre and is therefore distributed as a whole under the GNU General Public
+License, version 3.
+
+## Origin
+
 The project grew out of an implementation of rectangle enclosure, which the
 page segmentation uses to drop enclosed rectangles.
 

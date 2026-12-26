@@ -26,7 +26,26 @@ Russian and English are downloaded when chosen for a book (`languages.py`).
 NumPy, OpenCV and ONNX Runtime come ready-made from Flet's package server.
 Timings: `adb logcat -s flet.python`.
 
+## Release
+
+Android accepts an update only when it is signed with the same key as the app
+installed. The key is not in the repository: `~/.android-keys/scan-reflow/`
+holds `release.p12` and `signing.env`, which sets the variables
+`FLET_ANDROID_SIGNING_*`. Without a copy of both, no update can ever be
+published again.
+
+1. Raise `version` and `build_number` in `android/app/pyproject.toml`; commit.
+2. `pixi run release-android` builds, checks the signature, and puts the APK,
+   the licence texts, the DjVuLibre source and the checksums into
+   `android/build/release/`.
+3. `git tag v<version>`, push the tag, and `gh release create v<version> android/build/release/*`.
+
+A build of `pixi run build-android` has the debug key: it cannot replace a
+release on a phone, nor the other way round.
+
 ## Licences
+
+The APK is distributed under the GPL version 3 (`LICENSE.GPL-3.0`).
 
 DjVuLibre is GPL-2.0-or-later: an app that contains it has to be distributed
 under the GPL as a whole (version 3, which goes together with the Apache-2.0

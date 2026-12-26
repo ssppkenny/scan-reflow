@@ -7,6 +7,7 @@ wheels=$(cd "$1" && pwd)
 stage="$root/android/build"
 mkdir -p "$stage/page_segmentation" "$stage/models/pp_doclayout_s" "$stage/models/words" "$stage/models/tessdata"
 cp "$root"/android/app/{main.py,library.py,pyproject.toml} "$stage/"
+cp "$root"/android/LICENSE.GPL-3.0 "$stage/"
 cp "$root"/page_segmentation/*.py "$stage/page_segmentation/"
 cp "$root"/models/pp_doclayout_s/pp_doclayout_s.onnx "$stage/models/pp_doclayout_s/"
 cp "$root"/models/words/*.txt "$stage/models/words/"
