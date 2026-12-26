@@ -2466,6 +2466,33 @@ def _formula_lines_to_text(regions, owner, boxes, pm: PageMetrics) -> np.ndarray
     return owner
 
 
+def _formulas_inside_lines(regions, owner, boxes, pm: PageMetrics) -> np.ndarray:
+    """A formula with pieces of one text line on both sides stands in that line.
+
+    A tall exponent or a fraction makes the formula of a line look like a
+    display ("n! = c n^... e^..., where ..."). Its neighbours, a word gap away
+    on the left and on the right, are letters of one row of one text region,
+    and the row has no letters over or under the formula (a display formula
+    between two lines has)."""
+    owner = owner.copy()
+    text = np.array([r.is_text and r.kind not in CAPTION_KINDS for r in regions] + [False], dtype=bool)
+    cx, cy = (boxes[:, 0] + boxes[:, 2]) / 2.0, (boxes[:, 1] + boxes[:, 3]) / 2.0
+    for k, r in enumerate(regions):
+        mine = owner == k
+        if r.kind != "formula" or not mine.any():
+            continue
+        # the bars of a norm, a large root: a line of text drops ink that tall
+        # (the formula need not own it: its box has it all the same)
+        held = mine | (owner < 0) & (cx >= r.box[0]) & (cx <= r.box[2]) & (cy >= r.box[1]) & (cy <= r.box[3])
+        if (boxes[held, 3] - boxes[held, 1]).max() > pm.pitch + pm.char_hi:
+            continue
+        box = _union(boxes[mine])
+        ends = _line_around(box, mine, text[owner], boxes, pm) if box[3] - box[1] <= 3 * pm.pitch else None
+        if ends and owner[ends[0]] == owner[ends[1]]:
+            owner[mine] = owner[ends[0]]
+    return owner
+
+
 def _rows_of(comps, boxes, pm: PageMetrics) -> list[np.ndarray]:
     """Components in rows parted by clear paper; marks go with the nearest row."""
     b = boxes[comps]
@@ -2758,9 +2785,12 @@ def _recover_missed_pictures(regions, owner, boxes, pm: PageMetrics, extent, siz
     Seeds closer than a line pitch, or side by side in one row with no
     text between them, join one picture; the unowned pieces inside it
     (its letter labels) and within a word gap of it belong to it.
+    A fraction inside a line that has no region either is no picture: it is
+    returned as (its ink, a letter left of it, a letter right of it).
     """
+    in_lines: list[tuple] = []
     if extent is None or pm.pitch <= 0:
-        return regions, owner
+        return regions, owner, in_lines
     W, H = size
     w = boxes[:, 2] - boxes[:, 0]
     h = boxes[:, 3] - boxes[:, 1]
@@ -2783,7 +2813,7 @@ def _recover_missed_pictures(regions, owner, boxes, pm: PageMetrics, extent, siz
         if (row & (gap <= pm.word_gap_hi)).any():
             seed[i] = False
     if not seed.any():
-        return regions, owner
+        return regions, owner, in_lines
     clusters = [list(b) for b in boxes[seed]]
     changed = True
     while changed:
@@ -2838,10 +2868,33 @@ def _recover_missed_pictures(regions, owner, boxes, pm: PageMetrics, extent, siz
         parts = _fraction_parts(np.nonzero(seed & inside)[0], boxes, free, pm)
         if len(parts):
             inside[parts] = True
+            ends = _line_around(_union(boxes[inside]), inside, free & (owner < 0), boxes, pm)
+            if ends:  # an exponent or a fraction of a line still to be recovered
+                in_lines.append((np.nonzero(inside)[0], *ends))
+                continue
             kind = "formula"
         regions.append(Region(_union(boxes[inside]), kind, 0.0))
         owner[inside] = len(regions) - 1
-    return regions, owner
+    return regions, owner, in_lines
+
+
+def _line_around(box, inside, among, boxes, pm: PageMetrics) -> tuple[int, int] | None:
+    """The letters (of `among`) of one row that stand left and right of `box`,
+    a word gap away, with none of that row over or under it; or None."""
+    x0, y0, x1, y1 = box
+    # (small type too: half the page's usual letter; an exponent ends a
+    # little above the small letters of its line)
+    letter = among & ~inside & (boxes[:, 3] - boxes[:, 1] >= pm.char_lo / 2)
+    level = letter & (boxes[:, 1] <= y1 + pm.letter_gap) & (boxes[:, 3] >= y0 - pm.letter_gap)
+    left = np.nonzero(level & (boxes[:, 2] <= x0 + pm.letter_gap) & (x0 - boxes[:, 2] <= pm.word_gap_hi))[0]
+    right = np.nonzero(level & (boxes[:, 0] >= x1 - pm.letter_gap) & (boxes[:, 0] - x1 <= pm.word_gap_hi))[0]
+    if not len(left) or not len(right):
+        return None
+    a, b = left[np.argmax(boxes[left, 2])], right[np.argmin(boxes[right, 0])]
+    between = np.nonzero(letter & (boxes[:, 0] < x1) & (boxes[:, 2] > x0))[0]
+    if not _same_row(boxes[a], boxes[b]) or any(_same_row(boxes[c], boxes[a]) for c in between if c not in (a, b)):
+        return None
+    return int(a), int(b)
 
 
 def _fraction_parts(bars, boxes, free, pm: PageMetrics) -> np.ndarray:
@@ -2850,7 +2903,9 @@ def _fraction_parts(bars, boxes, free, pm: PageMetrics) -> np.ndarray:
 
     Every bar has one row of letters right above and one right below it (within
     a letter height), no wider than the bar, and no more text follows within a
-    line pitch: under the rule of a table there are more rows.
+    line pitch: under the rule of a table there are more rows. (A bar no more
+    than a letter wider than what stands over or under it is no such rule; the
+    text beyond is the next line of the page.)
     """
     h = boxes[:, 3] - boxes[:, 1]
     letter = (h >= pm.char_lo) & (h <= pm.char_hi)
@@ -2860,6 +2915,8 @@ def _fraction_parts(bars, boxes, free, pm: PageMetrics) -> np.ndarray:
         if h[f] >= pm.char_lo:
             return np.zeros(0, dtype=np.int64)
         over = np.minimum(boxes[:, 2], x1) - np.maximum(boxes[:, 0], x0) > 0
+        close = over & (h >= pm.char_lo / 2) & (h <= pm.char_hi) & (np.maximum(y0 - boxes[:, 3], boxes[:, 1] - y1) <= pm.char_h)
+        fits = close.any() and (x1 - x0) - (boxes[close, 2].max() - boxes[close, 0].min()) <= pm.char_h
         for gap, far in ((y0 - boxes[:, 3], y0 - boxes[:, 1]), (boxes[:, 1] - y1, boxes[:, 3] - y1)):
             row = over & letter & (gap >= 0) & (gap <= pm.char_h)
             if not row.any() or not free[row].all():
@@ -2867,7 +2924,7 @@ def _fraction_parts(bars, boxes, free, pm: PageMetrics) -> np.ndarray:
             b = _union(boxes[row])
             tol = pm.letter_gap
             more = over & letter & (gap > pm.char_h) & (gap - far[row].max() <= pm.pitch)
-            if b[0] < x0 - tol or b[2] > x1 + tol or more.any():
+            if b[0] < x0 - tol or b[2] > x1 + tol or (more.any() and not fits):
                 return np.zeros(0, dtype=np.int64)
             # with the dots and commas of the row
             parts.extend(np.nonzero(free & over & (gap >= 0) & (far <= far[row].max()))[0].tolist())
@@ -4854,6 +4911,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     # no text at all (a blank or picture page) there is nothing to
     # complete: Otsu would turn paper texture into "letters".
     has_text = any(r.is_text and r.kind not in FURNITURE_KINDS for r in regions)
+    in_lines = []
     if not has_text and any(not r.is_text and r.kind not in GRAPHIC_KINDS for r in regions):
         # a page of one large formula or diagram: its rows go on past its box too
         owner = _grow_along_rows(regions, owner, boxes, pm)
@@ -4878,7 +4936,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
         tx = [r.box for r in regions if r.is_text]
         extent = (min(b[0] for b in tx), max(b[2] for b in tx))
     if has_text:
-        regions, owner = _recover_missed_pictures(regions, owner, boxes, pm, extent, (w, h))
+        regions, owner, in_lines = _recover_missed_pictures(regions, owner, boxes, pm, extent, (w, h))
     pics = [r.box for r in regions if r.kind in GRAPHIC_KINDS]
     displays = [r.box for r in regions if r.kind == "formula"]
     extra, extra_members = (_recover_missed_text(labels, boxes, owner, pm, extent, pics, displays)
@@ -4903,6 +4961,14 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     for r, ids in zip(extra, extra_members):
         owner[ids] = len(regions)
         regions.append(r)
+    for ids, a, b in in_lines:  # fractions of recovered lines, which they had cut in two
+        left, right = owner[a], owner[b]
+        if left < 0 or right < 0 or not (regions[left].is_text and regions[right].is_text):
+            continue
+        if left != right and regions[right].score == 0.0:
+            owner[owner == right] = left
+            regions[left] = replace(regions[left], box=_union([regions[left].box, regions[right].box]))
+        owner[ids] = left
     if extra and second_pass:  # rows found only now
         owner = _rows_back_to_text(regions, owner, labels, boxes, pm)
     if not regions:  # a blank page: only specks
@@ -4911,6 +4977,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     regions, owner = _merge_regions_sharing_lines(regions, owner, labels, boxes, pm)
     regions, owner = _absorb_inline_blocks(regions, owner, labels, boxes, pm)
     owner = _formula_lines_to_text(regions, owner, boxes, pm)
+    owner = _formulas_inside_lines(regions, owner, boxes, pm)
     keep = [i for i in range(len(regions)) if (owner == i).any()]
     if len(keep) < len(regions):
         remap = np.full(len(regions), -1, dtype=np.int64)

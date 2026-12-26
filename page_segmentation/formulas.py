@@ -335,14 +335,16 @@ def break_row(row: FormulaRow, avail: float) -> list[tuple[int, int, int, int]]:
     """Cut a row into pieces at most `avail` page pixels wide where possible.
 
     Of the places that fit, the best rank wins, the last one of that rank;
-    but a piece shorter than half the width is left only for want of others.
+    but a piece shorter than half the width is left only for want of others,
+    and then the longest of them.
     """
     x0, y0, x1, y1 = row.box
     out = []
     while x1 - x0 > avail:
         fits = [c for c in row.cuts if x0 < c[0] <= x0 + avail]
         if fits:
-            long = [c for c in fits if c[0] - x0 >= avail / 2] or fits
+            # (of short pieces the longest: "d. 1" before a wide fraction, not "d." and "1")
+            long = [c for c in fits if c[0] - x0 >= avail / 2] or fits[-1:]
             best = min(r for _, r in long)
             x = max(c for c, r in long if r == best)
         else:  # nothing fits: the shortest piece there is, to be shrunk

@@ -584,6 +584,11 @@ Next, in this order:
     below (zorich_old1 520, zorich_new2 305, Journey 133): `_formula_lines_to_text` judges the pieces of one line together.
     Reading order better on 8 pages, worse on none. Left: kolmogorov 113 (a wide formula runs into the text after it; the
     line of "Упражнение" is jumbled).
+41s. (2026-12-26) Formulas inside a line (zorich_old2 440, 463, 481, 404, kolmogorov 187): a formula with letters of one row on
+    both sides goes into that line (`_formulas_inside_lines`), also a small fraction of a line not yet recovered
+    (`in_lines` of `_recover_missed_pictures`); not when it has ink too tall for a line (the norm bars of 505).
+    `break_row`: of short pieces the longest. Left: zorich_old2 488 and 164 (limits over and under integrals torn off),
+    505 (formula outside its sentence), kolmogorov 113.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
