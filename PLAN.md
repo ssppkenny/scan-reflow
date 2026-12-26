@@ -567,6 +567,13 @@ Next, in this order:
     books checked, the others are not touched. The checks read PDF too. Slightly worse: dvurog 399 (order beside a figure).
     Next: specks (Agrawal/Doermann 2011: thickness of strokes and distance to sure letters; Shafait/Breuel 2011: be careful
     rather than thorough); test on zorich_new, where every removed mark is a mistake. Open: zorich_old2 440 (list of formulas).
+41p. (2026-12-26) Specks: `page_segmentation/specks.py` removes marks with nothing comparable within 1.5 letters (pictures, rows
+    of dots, full stops behind tall brackets stay); `_specks_before_lines` drops dirt before the first letter of a line, which
+    broke sentences. zorich_new (clean) unchanged. Not at line ends: there it took a real full stop. Found on the way: a
+    contents page without dots lost its small capitals (littlewood 7, zorich_old1 8), a one-line caption alone on a page of
+    figures (functions 65). Specks between letters stay. Next: lines bent only at their start near the binding
+    (numbers_and_logic 47-97, the parabola of `straighten.py` cannot follow); remnants of shadow in corners (Fourier
+    converter of FDRNet as a detector, on a reduced image); zorich_old2 440.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

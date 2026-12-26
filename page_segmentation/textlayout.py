@@ -4398,6 +4398,8 @@ def _contents_entries(out: list[RegionLayout], spaced_fence: float = float("inf"
     split = float(np.exp(otsu_threshold(np.log(np.maximum(size, 1.0)))))
     if not np.isfinite(split):
         return
+    if 2 * float(np.median(size[size < split])) > float(np.median(size[size >= split])):
+        split = 0.0  # no dots: the split falls among the letters (small and large capitals)
     xh = float(np.median(size[size >= split]))  # a typical letter
     lines = sorted((ln for r in parts for ln in r.lines), key=lambda ln: ln.box[1] + ln.box[3])
     rows: list[list[Line]] = []
@@ -4651,6 +4653,33 @@ def _specks_beside_text(out: list[RegionLayout]) -> None:
                 r.lines[n] = replace(ln, box=_union([w.box for w in words]), words=words)
 
 
+def _specks_before_lines(out: list[RegionLayout]) -> None:
+    """Drop dirt before the first letter of a line (in place): the line would
+    seem to start there, as a new paragraph.
+
+    Nothing smaller than a third of a small letter is printed before the
+    first letter, but the dots of an ellipsis (another one follows) and marks
+    over the letter itself; before a dash or a fraction it can be a piece of
+    their bar. (Behind the last word such a mark can be the full stop after a
+    bracket with an exponent: there it stays.)"""
+    for r in out:
+        if not r.is_text:
+            continue
+        for n, ln in enumerate(r.lines):
+            row = [g for w in ln.words[:2] for g in w.glyphs][:2]
+            if len(row) < 2:
+                continue
+            (a, b), xh = (g.box for g in row), ln.x_height
+            if 3 * max(a[2] - a[0], a[3] - a[1]) >= xh or a[2] >= b[0]:
+                continue
+            if not xh / 3 <= b[3] - b[1] <= 2.5 * xh:
+                continue
+            w = ln.words[0]
+            rest = w.glyphs[1:]
+            words = ([replace(w, box=_union([g.box for g in rest]), glyphs=rest)] if rest else []) + list(ln.words[1:])
+            r.lines[n] = replace(ln, box=_union([w.box for w in words]), words=words)
+
+
 def _specks_after_hyphens(out: list[RegionLayout]) -> None:
     """Drop specks behind a hyphen at the end of a line (in place): with a
     speck of dirt after it the word would not go on in the next line. A speck
@@ -4849,7 +4878,9 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
             b = boxes[ids]
             cy = np.sort((b[:, 1] + b[:, 3]) / 2.0)
             rows = 1 + int((np.diff(cy) > pm.char_h).sum()) if len(cy) else 0
-            if rows >= 2 and _multiword_rows(b, pm):
+            # (one long row is enough: the caption on a page of figures)
+            long = len(b) and 2 * (b[:, 2].max() - b[:, 0].min()) >= w
+            if (rows >= 2 or long) and _multiword_rows(b, pm):
                 sure.append((r, ids))
         extra = [r for r, _ in sure]
         extra_members = [ids for _, ids in sure]
@@ -5048,6 +5079,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _unite_blocks(out, pm)
     _contents_entries(out, spaced_fence)
     _specks_beside_text(out)
+    _specks_before_lines(out)
     _specks_after_hyphens(out)
     _adopt_small_ink(out, boxes, pm)  # (before a cut makes new components)
     _part_touching_hyphens(out, labels)
