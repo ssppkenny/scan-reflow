@@ -2373,13 +2373,29 @@ def _formula_lines_to_text(regions, owner, boxes, pm: PageMetrics) -> np.ndarray
     indents = [v for v in indents if v > pm.letter_gap]
     indent = float(np.median(indents)) if indents else 0.0
     owner = owner.copy()
+    # one line boxed in pieces, a word gap apart, is judged and moved as a
+    # whole: its halves would go to the paragraphs above and below it
+    line_of = {}
+    for k, r in enumerate(regions):
+        if r.kind == "formula" and (owner == k).any():
+            box = _union(boxes[owner == k])
+            if box[3] - box[1] <= 1.5 * pm.pitch:
+                line_of[k] = box
+    pieces = _UnionFind(len(regions))
+    for i, a in line_of.items():
+        for j, b in line_of.items():
+            if a[0] < b[0] and b[0] - a[2] <= pm.word_gap_hi and _same_row(a, b):
+                pieces.union(i, j)
     for k, r in enumerate(regions):
         # a section heading is centred too: a one-line "title" at the
         # paragraph indent is a dialogue line the detector misread
         if r.kind not in ("formula", "paragraph_title"):
             continue
-        comps = np.nonzero(owner == k)[0]
-        if len(comps) == 0:
+        together = [k]
+        if k in line_of:
+            together = [i for i in line_of if pieces.find(i) == pieces.find(k)]
+        comps = np.nonzero(np.isin(owner, together))[0]
+        if len(comps) == 0 or not (owner == k).any():
             continue
         x0, y0, x1, y1 = _union(boxes[comps])
         # one line, not two: an accent above and a descender below can
@@ -2390,7 +2406,7 @@ def _formula_lines_to_text(regions, owner, boxes, pm: PageMetrics) -> np.ndarray
         # overlaps it horizontally (a caption column under a picture, not
         # the page's full width)
         cols = [i for i in range(len(regions))
-                if i != k and regions[i].is_text and regions[i].kind != "paragraph_title"
+                if i not in together and regions[i].is_text and regions[i].kind != "paragraph_title"
                 and min(regions[i].box[2], x1) > max(regions[i].box[0], x0)]
         cols = [i for i in cols if i in text or regions[i].kind in CAPTION_KINDS]
         if not cols:

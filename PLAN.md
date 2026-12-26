@@ -580,6 +580,10 @@ Next, in this order:
     seen, but changed line breaks). Sampled pages of numbers_and_logic: bent lines on corrected pages 11% -> 4%; clean PDFs
     unchanged. Left: numbers_and_logic 59 (few lines above a table), 117 "тики"; zorich_old1 520 got worse (the end of a
     line, "(F1, ..., Fn-k) = F", leaves its sentence).
+41r. (2026-12-26) A line the detector boxed as two formulas side by side went half to the paragraph above, half to the one
+    below (zorich_old1 520, zorich_new2 305, Journey 133): `_formula_lines_to_text` judges the pieces of one line together.
+    Reading order better on 8 pages, worse on none. Left: kolmogorov 113 (a wide formula runs into the text after it; the
+    line of "Упражнение" is jumbled).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
