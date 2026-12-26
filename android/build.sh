@@ -4,7 +4,8 @@
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 wheels=$(cd "$1" && pwd)
-stage="$root/android/build"
+# (the compiled files keep the path they were built in: a release uses a neutral one)
+stage="${SCAN_REFLOW_STAGE:-$root/android/build}"
 mkdir -p "$stage/page_segmentation" "$stage/models/pp_doclayout_s" "$stage/models/words" "$stage/models/tessdata"
 cp "$root"/android/app/{main.py,library.py,pyproject.toml} "$stage/"
 cp "$root"/android/LICENSE.GPL-3.0 "$stage/"

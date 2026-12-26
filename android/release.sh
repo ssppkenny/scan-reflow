@@ -19,18 +19,20 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' android/app/pyproject.toml)
 number=$(sed -n 's/^build_number = \([0-9]*\).*/\1/p' android/app/pyproject.toml)
 . "$signing"
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/sdk}"
+export SCAN_REFLOW_STAGE="${SCAN_REFLOW_STAGE:-/tmp/scan-reflow-build}"
 bash android/build.sh android/wheels --build-version "$version" --build-number "$number"
 
 out="$root/android/build/release"
 rm -rf "$out"
 mkdir -p "$out"
 apk="$out/scan-reflow-$version-arm64-v8a.apk"
-cp android/build/build/apk/scan-reflow.apk "$apk"
+cp "$SCAN_REFLOW_STAGE/build/apk/scan-reflow.apk" "$apk"
 tools=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
 "$tools/apksigner" verify --print-certs "$apk" | grep -q "SHA-256 digest: $certificate" || {
     echo "The APK is not signed with the release key." >&2
     exit 1
 }
+python android/private.py "$apk" "$HOME"
 python android/licenses.py "$apk" "$out/THIRD_PARTY_LICENSES.txt"
 cp android/LICENSE.GPL-3.0 "$out/"
 # the GPL asks for the source of DjVuLibre beside the app
