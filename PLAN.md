@@ -561,6 +561,12 @@ Next, in this order:
     display.py`: less than three full lines and few words, or only specks); a button switches between the page as printed
     (pinch to enlarge) and reflowed. Checked on 13 books. New books: zorich_old1/2.djvu (scans with dark edges and
     specks), zorich_new1/2.pdf (new editions of the same volumes, not scanned).
+41o. (2026-12-26) Dark edges of old scans (`lift_edge_shadow` in `page_segmentation/shadow.py`): the paper's tone is measured
+    from the edge inwards and divided out; pages without print or shadow are left alone. zorich_old2 (every 4th page): lost
+    355 -> 146, word merges 249 -> 124; zorich_old1 lost 140 -> 71 (the left column of p. 540 was missing). The five changed
+    books checked, the others are not touched. The checks read PDF too. Slightly worse: dvurog 399 (order beside a figure).
+    Next: specks (Agrawal/Doermann 2011: thickness of strokes and distance to sure letters; Shafait/Breuel 2011: be careful
+    rather than thorough); test on zorich_new, where every removed mark is a mistake. Open: zorich_old2 440 (list of formulas).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

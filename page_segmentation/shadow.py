@@ -13,7 +13,75 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
-__all__ = ["remove_fold_shadow"]
+__all__ = ["lift_edge_shadow", "remove_fold_shadow"]
+
+
+def lift_edge_shadow(gray: np.ndarray) -> np.ndarray:
+    """The page with the paper beside its left and right edge as bright as
+    inside; the same array if it is so already.
+
+    Near the binding the paper gets darker and darker, down to the tone of
+    faint print, and no threshold for the whole page parts the two. The
+    paper's tone is measured in cells of two letters by eight, wide enough
+    to hold some paper in any text, and the page is divided by it from the
+    edge on inwards, as long as the paper is darker than inside. A shadow
+    runs along most of the edge (a picture there does not).
+    """
+    level, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    _, _, stats, _ = cv2.connectedComponentsWithStats((gray <= level).astype(np.uint8), connectivity=8)
+    w, h = stats[1:, 2], stats[1:, 3]
+    letters = h[(h >= 8) & (w >= 4)]
+    if len(letters) < 100:
+        return gray  # no page of text
+    size = float(np.median(letters))
+    H, W = gray.shape
+    ys = np.linspace(0, H, max(2, round(H / (8 * size))) + 1).astype(int)
+    xs = np.linspace(0, W, max(8, round(W / (2 * size))) + 1).astype(int)
+    paper = np.array([[np.percentile(gray[a:b, c:d], 75) for c, d in zip(xs, xs[1:])] for a, b in zip(ys, ys[1:])])
+    n = paper.shape[1]
+    inside = paper[:, n // 4:n - n // 4]
+    usual = float(np.median(inside))
+    middle = gray[:, xs[n // 4]:xs[n - n // 4]]
+    ink = middle[middle <= level]
+    if not len(ink) or 2 * float(np.median(ink)) > usual:
+        return gray  # an empty page: its "letters" are the grain of the paper
+    q1, q3 = np.percentile(inside, [25, 75])
+    dark = paper < min(q1 - 1.5 * (q3 - q1), usual - 1)
+    target = np.full_like(paper, 255.0)
+    outer = []  # (row of cells, columns from the page's edge to the end of the second dark cell)
+    for flip in (False, True):
+        side = (lambda a: a[:, ::-1]) if flip else (lambda a: a)
+        # dark cells from the edge on, or from a strip of up to two white ones (beside the sheet, or
+        # where the page was turned straight)
+        near = side(dark)[:, :n // 4]
+        first = np.where(near[:, :3].any(axis=1), near[:, :3].argmax(axis=1), 0)
+        run = np.array([k + np.cumprod(row[k:]).sum() if row[k] else 0 for row, k in zip(near, first)])
+        if 2 * np.count_nonzero(run) <= len(run):
+            continue
+        # (a cell full of print is darker than the paper beside it)
+        reach = cv2.medianBlur(run.astype(np.float32).reshape(-1, 1), 3).ravel() if len(run) >= 3 else run
+        for y, k in enumerate(reach.astype(int)):
+            if k > 0:
+                tones = side(paper)[y, :k]
+                tones[:first[y]] = tones[min(first[y], k - 1)]  # (the edge of the strip is lifted too)
+                side(target)[y, :k] = tones * 255.0 / max(usual, 1.0)
+                end = min(first[y] + 2, k)
+                outer.append((y, xs[n - end], W) if flip else (y, 0, xs[end]))
+    if not outer:
+        return gray
+    # the tone between the middles of the cells
+    cx, cy = (xs[:-1] + xs[1:]) / 2.0 - 0.5, (ys[:-1] + ys[1:]) / 2.0 - 0.5
+    tone = np.array([np.interp(np.arange(W), cx, row) for row in target], np.float32)
+    # beside the binding the paper turns black within a cell or two: there the tone of each column of pixels
+    # (and of the darkest one within a stroke's width, as the sheet's edge is not quite upright)
+    near = np.ones((1, 2 * max(1, round(size / 8)) + 1), np.uint8)
+    for y, a, b in outer:
+        column = np.percentile(gray[ys[y]:ys[y + 1], a:b], 75, axis=0).astype(np.float32) * 255.0 / max(usual, 1.0)
+        tone[y, a:b] = np.minimum(tone[y, a:b], cv2.erode(column.reshape(1, -1), near).ravel())
+    my = np.interp(np.arange(H), cy, np.arange(len(cy))).astype(np.float32)
+    mx = np.arange(W, dtype=np.float32)
+    tone = cv2.remap(tone, np.tile(mx, (H, 1)), np.tile(my[:, None], (1, W)), cv2.INTER_LINEAR)
+    return np.clip(gray * (255.0 / np.maximum(tone, 1.0)), 0, 255).astype(np.uint8)
 
 
 def remove_fold_shadow(gray: np.ndarray) -> np.ndarray:

@@ -1,7 +1,7 @@
 import cv2
 import numpy as np
 
-from page_segmentation.shadow import remove_fold_shadow
+from page_segmentation.shadow import lift_edge_shadow, remove_fold_shadow
 
 
 def page():
@@ -56,3 +56,38 @@ def test_a_thick_letter_is_no_shadow_but_a_black_band_is():
     out = remove_fold_shadow(dirty)
     assert (out[62:77, 102:110] == 0).all()
     assert (out[300:500, 84:94] == 255).all()
+
+
+def shaded(img, width=150, black=30):
+    """The paper gets darker towards the left edge, down to nearly black."""
+    tone = np.interp(np.arange(img.shape[1]), [0, width], [black / 255, 1.0])
+    return (img * tone).astype(np.uint8)
+
+
+def ink(img):
+    return cv2.threshold(img, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)[1] > 0
+
+
+def test_the_shadow_of_the_binding_goes_and_the_letters_stay():
+    clean = page()
+    dark = shaded(clean)
+    assert ink(dark)[:, :60].mean() > 0.5  # the shadow is taken for ink
+    for turn in (lambda a: a, lambda a: a[:, ::-1]):
+        out = turn(lift_edge_shadow(turn(dark)))
+        assert ink(out)[:, :95].mean() < 0.002
+        assert (ink(out) == ink(clean))[:, 95:].mean() > 0.998
+
+
+def test_pages_without_a_shadow_are_the_same_array():
+    img = page()
+    assert lift_edge_shadow(img) is img
+    picture = page()
+    picture[300:500, :90] = 120  # a grey picture at the edge, on a small part of it
+    assert lift_edge_shadow(picture) is picture
+
+
+def test_an_empty_page_is_left_alone():
+    rng = np.random.default_rng(2)
+    grain = cv2.GaussianBlur(rng.normal(0, 60, (1000, 1200)).astype(np.float32), (0, 0), 5) + 215
+    empty = shaded(np.clip(grain, 0, 255).astype(np.uint8), black=190)
+    assert lift_edge_shadow(empty) is empty

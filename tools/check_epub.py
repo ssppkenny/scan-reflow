@@ -140,8 +140,8 @@ def _session(book: str):
     global _SESSION
     if _SESSION is None:
         from page_segmentation.book import BookSession
-        from page_segmentation.djvu import DjvuDocument
-        _SESSION = BookSession(DjvuDocument(book), BookSession.default_detector())
+        from page_segmentation.documents import open_document
+        _SESSION = BookSession(open_document(book), BookSession.default_detector())
     return _SESSION
 
 
@@ -367,8 +367,8 @@ def main(argv=None):
     out = Path(args.out)
     cache = out / "cache"
     cache.mkdir(parents=True, exist_ok=True)
-    from page_segmentation.djvu import DjvuDocument
-    n = len(DjvuDocument(args.book))
+    from page_segmentation.documents import open_document
+    n = len(open_document(args.book))
     pages = parse_pages(args.pages, n)
     if args.fresh:
         for i in pages:

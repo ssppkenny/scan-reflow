@@ -19,7 +19,7 @@ from page_segmentation.languages import BookLanguage
 from page_segmentation.layout import LayoutDetector, Region, default_model_path, fallback_regions
 from page_segmentation.display import Usual, full_lines, usual_page
 from page_segmentation.reflow import ReflowResult, reflow, render, width_for_words
-from page_segmentation.shadow import remove_fold_shadow
+from page_segmentation.shadow import lift_edge_shadow, remove_fold_shadow
 from page_segmentation.straighten import StraightenResult, straighten_page
 from page_segmentation.textlayout import PageLayout, analyze_page
 
@@ -191,7 +191,7 @@ class BookSession:
             st = straighten_page(gray, quarter_turns=self.quarter_turns, text_boxes=boxes)
         else:
             st = StraightenResult(gray, 0, 0.0, False, 0)
-        img = remove_fold_shadow(st.image)
+        img = remove_fold_shadow(lift_edge_shadow(st.image))
         regions = self.detector.detect(img) if self.detector else fallback_regions(img)
         layout, labels = analyze_page(img, regions)
         a = PageAnalysis(i, img, st, regions, layout, labels, time.perf_counter() - t0)

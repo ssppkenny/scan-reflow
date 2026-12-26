@@ -42,9 +42,9 @@ def _session(book: str):
     global _SESSION
     if _SESSION is None:
         from page_segmentation.book import BookSession
-        from page_segmentation.djvu import DjvuDocument
+        from page_segmentation.documents import open_document
 
-        _SESSION = BookSession(DjvuDocument(book), BookSession.default_detector())
+        _SESSION = BookSession(open_document(book), BookSession.default_detector())
     return _SESSION
 
 
@@ -206,9 +206,9 @@ def main() -> None:
     (OUT / "crops").mkdir(parents=True, exist_ok=True)
     for f in (OUT / "crops").glob("*.png"):
         f.unlink()
-    from page_segmentation.djvu import DjvuDocument
+    from page_segmentation.documents import open_document
 
-    count = len(DjvuDocument(args.book))
+    count = len(open_document(args.book))
     pages = _pages(args.pages, count)
     with ProcessPoolExecutor(args.jobs) as ex:
         results = list(ex.map(_work, [(args.book, i) for i in pages]))

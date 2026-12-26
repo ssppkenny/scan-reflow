@@ -154,7 +154,7 @@ def _work(args) -> dict:
 
 def main() -> None:
     from check_neighbours import _pages
-    from page_segmentation.djvu import DjvuDocument
+    from page_segmentation.documents import open_document
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--book", default=str(ROOT / "dvurog.djvu"))
@@ -162,7 +162,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=1)
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    pages = _pages(args.pages, len(DjvuDocument(args.book)))
+    pages = _pages(args.pages, len(open_document(args.book)))
     with ProcessPoolExecutor(args.jobs) as ex:
         results = list(ex.map(_work, [(args.book, i) for i in pages]))
     (OUT / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))

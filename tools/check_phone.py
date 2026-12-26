@@ -116,10 +116,10 @@ _SESSION = None
 def check_page(book: str, i: int) -> dict:
     global _SESSION
     from page_segmentation.book import BookSession
-    from page_segmentation.djvu import DjvuDocument
+    from page_segmentation.documents import open_document
 
     if _SESSION is None or _SESSION[0] != book:
-        _SESSION = (book, BookSession(DjvuDocument(book), BookSession.default_detector(),
+        _SESSION = (book, BookSession(open_document(book), BookSession.default_detector(),
                                       syllables=True))
     s = _SESSION[1]
     a = s.segment(i)
@@ -137,7 +137,7 @@ def _work(args):
 
 def main() -> None:
     from check_lost import _pages
-    from page_segmentation.djvu import DjvuDocument
+    from page_segmentation.documents import open_document
 
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--book", default=str(ROOT / "dvurog.djvu"))
@@ -145,7 +145,7 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=1)
     args = ap.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    pages = _pages(args.pages, len(DjvuDocument(args.book)))
+    pages = _pages(args.pages, len(open_document(args.book)))
     work = [(args.book, i) for i in pages]
     if args.jobs > 1:
         with ProcessPoolExecutor(args.jobs) as ex:
