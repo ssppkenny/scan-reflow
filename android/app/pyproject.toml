@@ -1,6 +1,6 @@
 [project]
 name = "scan-reflow"
-version = "0.1.0"
+version = "0.2.0"
 description = "Reads scanned DjVu and PDF books on a phone: the page is reflowed to the screen"
 requires-python = ">=3.14"
 dependencies = [
@@ -19,7 +19,7 @@ dependencies = [
 org = "io.github.ssppkenny"
 product = "Scan Reflow"
 artifact = "scan-reflow"
-build_number = 1  # one more with every release (Android compares it)
+build_number = 2  # one more with every release (Android compares it)
 
 [tool.flet.app]
 path = "."
