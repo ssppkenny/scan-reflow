@@ -590,6 +590,11 @@ Next, in this order:
     (`in_lines` of `_recover_missed_pictures`); not when it has ink too tall for a line (the norm bars of 505).
     `break_row`: of short pieces the longest. Left: zorich_old2 488 and 164 (limits over and under integrals torn off),
     505 (formula outside its sentence), kolmogorov 113.
+41t. (2026-12-26) Signs taller than a line (roots, large brackets, bars) were dropped as frames; `_attach_tall_signs` gives
+    them to the line with most of the letters beside them, letters on both sides needed. Lost ink better on 13 pages, worse
+    on none. Found by comparing with KOReader's reflow on 26 pages (reports/koreader/, not in git). Left: a bracket of
+    functions 26, the brace of zorich_new2 452, signs at the ends of lines (zorich_old2 164, 488), numbers of contents
+    pages (old1 4, new1 4), step numbers over "=" in numbers_and_logic 65.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

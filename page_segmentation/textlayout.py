@@ -1627,6 +1627,38 @@ def _attach_brackets(built, regions, owner, boxes, hs, labels, pm: PageMetrics) 
             lc[next(i for i, q in enumerate(lc) if q is l)] = list(l) + [c]
 
 
+def _attach_tall_signs(built, dropped, boxes, hs, pm: PageMetrics) -> None:
+    """Give tall ink within a text line (a root over a fraction, a brace) to
+    that line (in place). It was left out as a frame or a blot, but most
+    letters at a frame are not of one line, and a blot at the edge of the
+    page has letters on one side only.
+    """
+    placed = {int(c) for _r, _ids, _rm, lc, _g in built for l in lc for c in l}
+    reach = max(pm.word_gap_hi, pm.char_h)
+    for c in dropped:
+        if c in placed:
+            continue
+        x0, y0, x1, y1 = (int(v) for v in boxes[c])
+        mid, found = (y0 + y1) / 2, []
+        for _r, _ids, rm, lc, _geo in built:
+            for i, l in enumerate(lc):
+                lb = boxes[l]
+                near = ((lb[:, 1] + lb[:, 3] > 2 * y0) & (lb[:, 1] + lb[:, 3] < 2 * y1)
+                        & (lb[:, 2] >= x0 - reach) & (lb[:, 0] <= x1 + reach))
+                letters = near & (hs[l] >= rm.char_lo)
+                if letters.any():
+                    found.append((int(letters.sum()), lc, i, lb[near], lb[letters]))
+        if not found:
+            continue
+        # (a numerator can still be a line of its own)
+        n, lc, i, near, letters = max(found, key=lambda f: f[0])
+        if 2 * n <= sum(f[0] for f in found):
+            continue
+        off = abs(float(np.median((letters[:, 1] + letters[:, 3]) / 2)) - mid)
+        if off <= pm.char_h and near[:, 0].min() < x0 and near[:, 2].max() > x1:
+            lc[i] = list(lc[i]) + [c]
+
+
 def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
     """Give lines that hold nothing but limits to the line of their signs (in
     place). Returns the components moved.
@@ -5050,6 +5082,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
     _attach_dashes(built, regions, owner, boxes, hs, pm)
     limits = _limit_lines(built, boxes, hs, pm)
     _attach_brackets(built, regions, owner, boxes, hs, labels, pm)
+    _attach_tall_signs(built, dropped, boxes, hs, pm)
     limits |= _attach_limits(built, owner, boxes, hs, pm)
 
     for r, comp_ids, rm, line_comps, geo in built:
