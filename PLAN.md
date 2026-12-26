@@ -574,6 +574,12 @@ Next, in this order:
     figures (functions 65). Specks between letters stay. Next: lines bent only at their start near the binding
     (numbers_and_logic 47-97, the parabola of `straighten.py` cannot follow); remnants of shadow in corners (Fourier
     converter of FDRNet as a detector, on a reduced image); zorich_old2 440.
+41q. (2026-12-26) Lines bent only at their start near the binding (user, numbers_and_logic): `_bend_displacement` in
+    `straighten.py`, after the parabola: letters are linked to lines one by one, their feet measured against the line's level,
+    corrected where neighbouring lines agree, area by area, and only above the thickness of a stroke (smaller shifts are not
+    seen, but changed line breaks). Sampled pages of numbers_and_logic: bent lines on corrected pages 11% -> 4%; clean PDFs
+    unchanged. Left: numbers_and_logic 59 (few lines above a table), 117 "тики"; zorich_old1 520 got worse (the end of a
+    line, "(F1, ..., Fn-k) = F", leaves its sentence).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

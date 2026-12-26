@@ -393,21 +393,163 @@ def _lines_agree(lines) -> bool:
     return 2 * gains > len(lines) and bent < straight
 
 
+def _stroke_width(ink: np.ndarray) -> float:
+    """Median length of the horizontal runs of ink."""
+    edge = np.diff(np.pad((ink > 0).astype(np.int8), ((0, 0), (1, 1))), axis=1)
+    start, end = np.nonzero(edge == 1)[1], np.nonzero(edge == -1)[1]
+    return float(np.median(end - start)) if len(start) else 0.0
+
+
+def _baselines(chars: np.ndarray, mh: float):
+    """``(xs, ys)`` of each text line: middle and foot of its letters.
+
+    Every letter is linked to its nearest neighbour on the right that stands
+    at most half a letter higher or lower, so a line is followed where it
+    bends (dilated, bent lines grow into each other). The feet of letters
+    stand on the line whatever their height; only those of ordinary height
+    are measured (brackets and tails reach below it).
+    """
+    h = chars[:, cv2.CC_STAT_HEIGHT]
+    chars = chars[(h >= mh / 2) & (h <= 2 * mh)]
+    chars = chars[np.argsort(chars[:, cv2.CC_STAT_LEFT], kind="stable")]
+    left, h = chars[:, cv2.CC_STAT_LEFT].astype(float), chars[:, cv2.CC_STAT_HEIGHT]
+    width = chars[:, cv2.CC_STAT_WIDTH]
+    x, foot = left + (width - 1) / 2, chars[:, cv2.CC_STAT_TOP] + h - 1.0
+    line = np.arange(len(chars))
+    for k in range(len(chars)):  # from left to right: a letter takes the line of its left neighbour
+        lo = np.searchsorted(left, left[k] - 4 * mh)
+        gap = left[k] - (left[lo:k] + width[lo:k])
+        dy = np.abs(foot[lo:k] - foot[k])
+        near = np.nonzero((x[lo:k] < left[k]) & (gap <= 2 * mh) & (dy < mh / 2))[0]
+        if len(near):
+            line[k] = line[lo + near[np.argmin(np.maximum(gap[near], 0) + dy[near])]]
+    ordinary = np.abs(h - mh) <= mh / 4
+    out = []
+    for i in np.unique(line):
+        at = np.nonzero((line == i) & ordinary)[0]
+        if len(at) >= 6:
+            at = at[np.argsort(x[at], kind="stable")]
+            out.append((x[at], foot[at]))
+    return out
+
+
+def _joined_rows(pieces, mh: float):
+    """Pieces of one printed line, torn at a wide gap, as one line.
+
+    A piece goes on where the one before it ends: to its right, and there
+    less than half a letter higher or lower."""
+    rows = []
+    for xs, ys in sorted(pieces, key=lambda t: t[0][0]):
+        best = None
+        for k, (rx, ry) in enumerate(rows):
+            d = abs(float(np.median(ry[-3:])) - float(np.median(ys[:3])))
+            if rx[-1] < xs[0] and d < mh / 2 and (best is None or d < best[0]):
+                best = d, k
+        if best is None:
+            rows.append((xs, ys))
+        else:
+            rx, ry = rows[best[1]]
+            rows[best[1]] = np.concatenate([rx, xs]), np.concatenate([ry, ys])
+    return rows
+
+
+def _bend_displacement(gray: np.ndarray) -> np.ndarray | None:
+    """What is left of the curvature after the smooth fit, point by point.
+
+    Near the binding the first word or two of a line can drop while the rest
+    is straight; no parabola follows that. Each line's distance from its own
+    level is measured column by column, and the page is taken to be bent
+    where neighbouring lines (three above, three below) agree: their median
+    is clearly larger than what single letters scatter (ascenders, tails,
+    formulas). An area counts only if the neighbours of its lines predict
+    their shape better than a straight line does. None when nothing is left.
+    """
+    ink = _binarize(gray)
+    stats, _centroids, mh = _character_components(ink)
+    if len(stats) == 0 or int(_kept_characters(stats, mh).sum()) < 20:
+        return None
+    step = max(4, round(mh))
+    H, W = gray.shape
+    grid = np.arange(step / 2, W, step)
+    rows, levels = [], []
+    for xs, ys in _joined_rows(_baselines(stats[_kept_characters(stats, mh)], mh), mh):
+        # the scatter of single letters (tails, commas): median of five
+        level = float(np.median(ys))
+        # (at the ends the line is continued as it runs, or its bend is ironed out)
+        r = np.pad(ys - level, 2, mode="reflect", reflect_type="odd")
+        r = np.median(np.stack([r[k:len(r) - 4 + k] for k in range(5)]), axis=0)
+        at = np.interp(grid, xs, r, left=np.nan, right=np.nan)
+        ends = (grid >= xs[0] - step) & (grid <= xs[-1] + step)
+        rows.append(np.where(np.isnan(at) & ends, np.where(grid < xs[0], r[0], r[-1]), at))
+        levels.append(level)
+    if len(rows) < 5:
+        return None
+    order = np.argsort(levels)
+    R, y = np.array(rows)[order], np.array(levels)[order]
+
+    def field(k, own):
+        """The bend at line `k`, seen by its neighbours (and itself)."""
+        near = [n for n in range(max(0, k - 3), min(len(y), k + 4)) if own or n != k]
+        v = R[near]
+        n = np.count_nonzero(~np.isnan(v), axis=0)
+        v = np.where(n >= 3, v, 0.0)  # (too few lines tell nothing)
+        m = np.nanmedian(v, axis=0)
+        scatter = 1.4826 * np.nanmedian(np.abs(v - m), axis=0) * 1.2533 / np.sqrt(np.maximum(n, 1))
+        return np.where(np.abs(m) > np.maximum(3 * scatter, 1.0), m, 0.0)
+
+    F = np.array([field(k, True) for k in range(len(y))])
+    if not F.any():
+        return None
+    # Do the other lines predict the shape of a line? Asked of each connected
+    # area: ten bent lines at the top say nothing about the rest of the page.
+    P = np.array([field(k, False) for k in range(len(y))])
+    # A bend also has to stand out of the scatter of letters on straight lines,
+    # and a shift within the thickness of a stroke is not seen by anyone.
+    still = np.abs(R[(F == 0) & ~np.isnan(R)])
+    visible = 3 * max(1.0, 1.4826 * float(np.median(still))) if len(still) else 0.0
+    visible = max(visible, _stroke_width(ink))
+    n, area = cv2.connectedComponents(((F != 0) | (P != 0)).astype(np.uint8), connectivity=4)
+    for i in range(1, n):
+        cells = area == i
+        where = cells & (P != 0) & ~np.isnan(R)
+        flat, bent = np.abs(R[where]), np.abs(R[where] - P[where])
+        if (np.abs(F[cells]).max() <= visible or np.count_nonzero(where.any(axis=1)) < 5 or bent.sum() > flat.sum() / 2
+                or 2 * np.count_nonzero(bent < flat) <= len(flat)):
+            F[cells] = 0.0
+    if not F.any():
+        return None
+    F = cv2.GaussianBlur(F.astype(np.float32), (3, 1), 0, borderType=cv2.BORDER_REPLICATE)
+    columns = np.array([np.interp(np.arange(W), grid, f) for f in F])
+    at = np.interp(np.arange(H), y, np.arange(len(y))).astype(np.float32)
+    return cv2.remap(columns.astype(np.float32), np.tile(np.arange(W, dtype=np.float32), (H, 1)),
+                     np.tile(at[:, None], (1, W)), cv2.INTER_LINEAR)
+
+
 def _dewarped(img: np.ndarray, probe: np.ndarray) -> tuple[np.ndarray, int] | None:
     """`img` with the curvature measured on `probe` removed, and the number
     of lines used; None when the page is better left as it is.
 
     A correction that folds the page (rows change their order) is no
     curvature of paper."""
-    plan = _dewarp_displacement(probe)
-    if plan is None:
-        return None
-    D, lines_used = plan
-    if float(np.diff(D, axis=0).min(initial=0.0)) <= -1.0:
-        return None
+    def folds(D):
+        return float(np.diff(D, axis=0).min(initial=0.0)) <= -1.0
+
     H, W = img.shape
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
-    return cv2.remap(img, xx, yy + D, cv2.INTER_CUBIC, borderValue=255), lines_used
+    plan = _dewarp_displacement(probe)
+    if plan is not None and folds(plan[0]):
+        plan = None
+    lines_used = 0
+    if plan is not None:
+        yy, lines_used = yy + plan[0], plan[1]
+        probe = cv2.remap(probe, xx, yy, cv2.INTER_LINEAR, borderValue=255)
+    rest = _bend_displacement(probe)
+    if rest is not None and not folds(rest):
+        yy = cv2.remap(yy, xx, np.mgrid[0:H, 0:W][0].astype(np.float32) + rest, cv2.INTER_LINEAR,
+                       borderMode=cv2.BORDER_REPLICATE)
+    elif plan is None:
+        return None
+    return cv2.remap(img, xx, yy, cv2.INTER_CUBIC, borderValue=255), lines_used
 
 
 def dewarp(image: np.ndarray) -> tuple[np.ndarray, bool, int]:
