@@ -5,12 +5,12 @@ import numpy as np
 from page_segmentation.straighten import _bend_displacement, _dewarped
 
 
-def _page(bent_rows=0, drop=14, gap=False):
+def _page(bent_rows=0, drop=14, gap=False, indented=()):
     """24 lines of letters 20 px high; the first 200 px of the top lines sink."""
     img = np.full((1300, 1200), 255, np.uint8)
     rng = np.random.default_rng(1)
     for row in range(24):
-        base, x = 80 + 50 * row, 100
+        base, x = 80 + 50 * row, 300 if row in indented else 100
         while x < 1080:
             for _ in range(int(rng.integers(3, 9))):
                 if gap and row % 3 == 0 and 500 < x < 640:
@@ -57,3 +57,11 @@ def test_the_straight_part_of_the_page_does_not_move():
 
 def test_one_bent_line_is_no_bent_page():
     assert _bend_displacement(_page(bent_rows=1)) is None
+
+
+def test_the_first_line_follows_the_lines_below():
+    """Hardly any line near it has letters at the bend."""
+    img = _page(bent_rows=10, indented=(1, 2, 3))
+    assert _spread(img, 1) >= 8
+    out, _lines = _dewarped(img, img)
+    assert _spread(out, 1) <= 4

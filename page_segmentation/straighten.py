@@ -498,6 +498,20 @@ def _bend_displacement(gray: np.ndarray) -> np.ndarray | None:
         return np.where(np.abs(m) > np.maximum(3 * scatter, 1.0), m, 0.0)
 
     F = np.array([field(k, True) for k in range(len(y))])
+    # Where too few of the lines around have letters (the first lines of a
+    # page) the paper goes on as at the nearest line that could be measured,
+    # if the letters there lie closer to that than to a straight line.
+    known = np.array([np.count_nonzero(~np.isnan(R[max(0, k - 3):k + 4]), axis=0) >= 3 for k in range(len(y))])
+    for c in np.flatnonzero(~known.all(axis=0)):
+        measured = np.flatnonzero(known[:, c])
+        if len(measured) == 0:
+            continue
+        for run in np.split(np.arange(len(y)), np.flatnonzero(np.diff(known[:, c])) + 1):
+            if known[run[0], c]:
+                continue
+            m = np.array([F[measured[np.argmin(np.abs(measured - k))], c] for k in run])
+            if np.nansum(np.abs(R[run, c] - m)) < np.nansum(np.abs(R[run, c])):
+                F[run, c] = m
     if not F.any():
         return None
     # Do the other lines predict the shape of a line? Asked of each connected
