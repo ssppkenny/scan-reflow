@@ -20,6 +20,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # the log is also written here, for a phone without adb's log
 PACKAGE = "io.github.ssppkenny.scan_reflow"
 LOGS = [os.environ.get("SCAN_REFLOW_BOOKS", ""), f"/storage/emulated/0/Android/data/{PACKAGE}/files"]
+LARGEST = 3000  # pixels, the longer side of a page shown as printed
 WORDS = 5  # the text size a book starts with: about as many words in a row
 BACK, FORWARD = 0.25, 0.55  # a tap left of the first turns back, right of the second on; between: the menu
 FEWEST = 8  # the largest text: a row is this many x-heights wide, about as many letters
@@ -27,10 +28,11 @@ FEWEST = 8  # the largest text: a row is this many x-heights wide, about as many
 
 @dataclass
 class Page:
-    screens: list  # page_segmentation.screens.Screen
+    screens: list  # page_segmentation.screens.Screen; none for a page shown as printed
     images: list[bytes]  # a PNG of each
     least: float  # the smallest useful `columns` on this page
     spent: str  # the time each step took
+    original: bool = False  # shown as printed
 
 
 class Reader:
@@ -50,6 +52,7 @@ class Reader:
         self.start_seconds = time.perf_counter() - t
         self.session = None
         self.lock = threading.Lock()
+        self.usual = None  # what a page of running text has in this book
         self._ready: OrderedDict = OrderedDict()  # pages cut into screens, the last ones used
 
     def open(self, path: str, known: dict) -> tuple[float, int]:
@@ -75,32 +78,58 @@ class Reader:
             self._ready.clear()
             self.session.set_language(language)
 
+    def set_usual(self, known: list | None) -> list:
+        """Take or find out what a usual page of the book has: words, letter size."""
+        from page_segmentation.display import Usual
+
+        with self.lock:
+            if known is None:
+                found = self.session.usual_page()
+                known = [found.words, found.x_height] if found else []
+            self.usual = Usual(*known) if known else None
+            return known
+
     def usual_columns(self) -> float:
         """The `columns` a book starts with, from the words on its sample pages."""
         with self.lock:
             return self.session.width_for_words(WORDS) or 0.5
 
-    def page(self, i: int, columns: float, shape: float) -> Page:
+    def page(self, i: int, columns: float, shape: float, view: str) -> Page:
         """Page `i` cut into screens; `columns`: the screen's width as part of
-        the page's, `shape`: its height divided by its width."""
-        key = (i, columns, round(shape, 3))
+        the page's, `shape`: its height divided by its width. `view`:
+        "original" (as printed), "reflow", or "auto": covers, title pages and
+        the like as printed, the others reflowed."""
+        key = (i, view) if view == "original" else (i, view, columns, round(shape, 3))
         page = self._ready.get(key)  # (without waiting for a page being prepared)
         if page is not None:
             return page
         with self.lock:
             page = self._ready.get(key)
             if page is None:
-                page = self._ready[key] = self._page(i, columns, shape)
+                page = self._ready[key] = self._page(i, columns, shape, view)
                 while len(self._ready) > 8:
                     self._ready.popitem(last=False)
             return page
 
-    def _page(self, i: int, columns: float, shape: float) -> Page:
+    def _original(self, i: int, spent: str) -> Page:
         import cv2
         import numpy as np
 
+        image = np.ascontiguousarray(np.rot90(self.session.page(i), self.session.quarter_turns))
+        k = LARGEST / max(image.shape)
+        if k < 1:
+            image = cv2.resize(image, None, fx=k, fy=k, interpolation=cv2.INTER_AREA)
+        return Page([], [cv2.imencode(".jpg", image)[1].tobytes()], 0.0, spent, original=True)
+
+    def _page(self, i: int, columns: float, shape: float, view: str) -> Page:
+        import cv2
+        import numpy as np
+
+        from page_segmentation.display import is_display
         from page_segmentation.screens import cut_screens, screen_image
 
+        if view == "original":
+            return self._original(i, "as printed")
         s, times = self.session, {}
         t = start = time.perf_counter()
         s.page(i)
@@ -108,6 +137,8 @@ class Reader:
         t = time.perf_counter()
         a = s.segment(i)
         times["analyse"] = time.perf_counter() - t
+        if view == "auto" and is_display(a.layout, self.usual):
+            return self._original(i, f"{time.perf_counter() - start:.2f} s, nothing to reflow")
         t = time.perf_counter()
         s._find_syllables(a)
         times["letters"] = time.perf_counter() - t
@@ -154,6 +185,9 @@ def main(page: ft.Page):
     state = {"reader": None, "path": "", "index": 0, "columns": 0.5, "ticket": 0,
              "page": None, "screen": 0,  # the page on show, None while one is being read
              "place": None,  # where the present screen begins: region, line, word
+             "view": "auto",  # or "original": all pages as printed
+             "reflowed": None,  # a page to reflow although "auto" shows it as printed
+             "scale": 1.0, "fingers": 0,  # of the page as printed, under the fingers
              "size": None}
     sized = threading.Event()  # the reading area's size is known
     opening = threading.Lock()  # one book is opened at a time
@@ -161,6 +195,8 @@ def main(page: ft.Page):
     library = Library(DATA, shelf)
     covers: dict[str, bytes | None] = {}
     sheet = ft.Image(src=EMPTY, expand=True, fit=ft.BoxFit.CONTAIN, gapless_playback=True)
+    printed = ft.Image(src=EMPTY, expand=True, fit=ft.BoxFit.CONTAIN, gapless_playback=True)
+    viewer = ft.InteractiveViewer(content=printed, min_scale=1, max_scale=8, visible=False, expand=True)
     footer = ft.Text("Starting…", size=11, color=ft.Colors.GREY_700, expand=True, max_lines=2)
     busy = ft.ProgressRing(width=12, height=12, stroke_width=2, visible=True)
     title = ft.Text("", size=13, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS)
@@ -191,14 +227,24 @@ def main(page: ft.Page):
         """Show screen `k` of the present page."""
         now = state["page"]
         state["screen"] = k = max(0, min(len(now.images) - 1, k))
-        sheet.src = now.images[k]
+        if now.original:
+            printed.src = now.images[k]
+            state["scale"] = 1.0
+            page.run_task(viewer.reset)
+        else:
+            sheet.src = now.images[k]
+        viewer.visible, sheet.visible = now.original, not now.original
+        # (a drag moves the enlarged page as printed; its swipes are told apart in on_released)
+        detector.on_horizontal_drag_end = None if now.original else on_swipe
+        switch.content, switch.icon = ("Reflow", ft.Icons.WRAP_TEXT) if now.original else ("Original", ft.Icons.IMAGE)
         n = state["reader"].session.page_count
         slider.max, slider.value = max(2, n), state["index"] + 1
         where.value = f"{state['index'] + 1} / {n}"
         details.value = now.spent
-        part = f" · {k + 1} of {len(now.images)}" if len(now.images) > 1 else ""
+        part = " · as printed" if now.original else f" · {k + 1} of {len(now.images)}" if len(now.images) > 1 else ""
         say(f"page {state['index'] + 1} / {n}{part}")
-        state["place"] = now.screens[k].place if now.screens else None
+        if now.screens:  # (a page as printed keeps the place it had reflowed)
+            state["place"] = now.screens[k].place
         shelf.note(state["path"], page=state["index"], place=state["place"], pages=n)
 
     def show(i: int, at="first"):
@@ -220,7 +266,7 @@ def main(page: ft.Page):
             wide, high = state["size"] or (page.width, page.height)
             columns, shape = state["columns"], high / wide
             t = time.perf_counter()
-            ready = reader.page(i, columns, shape)
+            ready = reader.page(i, columns, shape, view_of(i))
             if ticket != state["ticket"]:
                 return  # the reader has turned on
             log(f"page {i + 1}: shown after {time.perf_counter() - t:.2f} s, made in {ready.spent}")
@@ -229,9 +275,23 @@ def main(page: ft.Page):
                 else screen_with(ready.screens, at))
             for k in (i + 1, i + 2, i - 1):  # the next pages are ready when asked for
                 if 0 <= k < n and ticket == state["ticket"]:
-                    log(f"ahead, page {k + 1}: {reader.page(k, columns, shape).spent}")
+                    log(f"ahead, page {k + 1}: {reader.page(k, columns, shape, view_of(k)).spent}")
 
         page.run_thread(guarded(work))
+
+    def view_of(i: int) -> str:
+        return "original" if state["view"] == "original" else "reflow" if state["reflowed"] == i else "auto"
+
+    def on_switch(_e):
+        """Between the page as printed and reflowed. "Original" holds for all
+        pages until switched back; a cover is reflowed for this once."""
+        now = state["page"]
+        if now is None:
+            return
+        state["view"] = "auto" if now.original else "original"
+        state["reflowed"] = state["index"] if now.original else None
+        shelf.note(state["path"], view=state["view"])
+        show_again()
 
     def show_again():
         """The present place, after a change of size, language or shape."""
@@ -254,7 +314,7 @@ def main(page: ft.Page):
         """Nothing of the book before is shown or prepared any more."""
         state["ticket"] += 1
         state["page"], state["place"], state["path"] = None, None, ""
-        sheet.src = EMPTY
+        sheet.src = printed.src = EMPTY
 
     def menu(on: bool):
         bar.visible = on
@@ -276,6 +336,18 @@ def main(page: ft.Page):
         if e.primary_velocity:
             menu(False)
             turn(1 if e.primary_velocity < 0 else -1)
+
+    def on_touched(e):
+        state["fingers"] = max(state["fingers"], e.pointer_count) if e.name == "interaction_update" else e.pointer_count
+
+    def on_scaled(e):
+        state["scale"] = e.scale
+
+    def on_released(e):
+        """A swipe over the page as printed turns it, unless it is enlarged."""
+        if state["fingers"] == 1 and state["scale"] < 1.01 and abs(e.velocity.x) > max(300, 2 * abs(e.velocity.y)):
+            menu(False)
+            turn(1 if e.velocity.x < 0 else -1)
 
     def on_size(e):
         size = (e.width, e.height)
@@ -326,8 +398,12 @@ def main(page: ft.Page):
                     known = {**known, "columns": state["reader"].usual_columns()}
                     shelf.note(path, columns=known["columns"])
                     log(f"text size: row = {known['columns']:.2f} of the page, {time.perf_counter() - t:.2f} s")
+                if "usual" not in known:
+                    say("Looking at the book's pages…", True)
+                shelf.note(path, usual=state["reader"].set_usual(known.get("usual")))
                 if ticket == state["ticket"]:
                     state["columns"] = known["columns"]
+                    state["view"], state["reflowed"] = known.get("view", "auto"), None
                     show(known.get("page", 0), known.get("place") or "first")
 
         page.run_thread(guarded(work))
@@ -464,6 +540,9 @@ def main(page: ft.Page):
         now = state["page"]
         if now is None:
             return
+        if now.original:
+            page.run_task(viewer.zoom, factor * factor)
+            return
         before = state["columns"]
         # (a page of larger letters may have been shown less enlarged than asked for)
         state["columns"] = min(1.0, max(now.least, max(before, now.least) / factor))
@@ -474,6 +553,13 @@ def main(page: ft.Page):
         show_again()
 
     slider.on_change, slider.on_change_end = on_slide, on_slid
+    viewer.on_interaction_start = viewer.on_interaction_update = on_touched
+    viewer.on_interaction_end, viewer.on_transform_changed = on_released, on_scaled
+    switch = ft.TextButton("Original", icon=ft.Icons.IMAGE, on_click=on_switch)
+    detector = ft.GestureDetector(
+        left=0, right=0, top=0, bottom=0, on_tap_up=on_tap, on_horizontal_drag_end=on_swipe,
+        content=ft.Container(ft.Stack([sheet, viewer], fit=ft.StackFit.EXPAND), bgcolor=ft.Colors.WHITE,
+                             on_size_change=on_size))
     bar = ft.Container(visible=False, bottom=0, left=0, right=0, padding=8, bgcolor=ft.Colors.GREY_100, content=ft.Column(
         tight=True, spacing=0, controls=[
             title, details,
@@ -483,12 +569,12 @@ def main(page: ft.Page):
                 ft.IconButton(ft.Icons.TRANSLATE, icon_size=28, on_click=on_language),
                 ft.IconButton(ft.Icons.TEXT_DECREASE, icon_size=28, on_click=lambda _e: zoom(1 / 1.15)),
                 ft.IconButton(ft.Icons.TEXT_INCREASE, icon_size=28, on_click=lambda _e: zoom(1.15)),
+                switch,
             ]),
         ]))
     book_view = ft.View(route="/book", padding=0, bgcolor=ft.Colors.WHITE, controls=[ft.SafeArea(expand=True, content=ft.Column(expand=True, spacing=0, controls=[
         ft.Stack(expand=True, controls=[
-            ft.GestureDetector(left=0, right=0, top=0, bottom=0, on_tap_up=on_tap, on_horizontal_drag_end=on_swipe,
-                               content=ft.Container(sheet, bgcolor=ft.Colors.WHITE, on_size_change=on_size)),
+            detector,
             bar]),
         ft.Container(ft.Row([footer, busy]), height=20, padding=ft.Padding.symmetric(horizontal=8)),
     ]))])

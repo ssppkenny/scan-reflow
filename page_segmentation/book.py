@@ -17,6 +17,7 @@ from page_segmentation import syllables as _syllables
 from page_segmentation.languages import DEFAULT as DEFAULT_LANGUAGE
 from page_segmentation.languages import BookLanguage
 from page_segmentation.layout import LayoutDetector, Region, default_model_path, fallback_regions
+from page_segmentation.display import Usual, full_lines, usual_page
 from page_segmentation.reflow import ReflowResult, reflow, render, width_for_words
 from page_segmentation.shadow import remove_fold_shadow
 from page_segmentation.straighten import StraightenResult, straighten_page
@@ -119,16 +120,25 @@ class BookSession:
         The median of `pages` of the sample pages, from the middle of the book
         outwards; pages with less than a few rows of text say nothing.
         """
+        found = [width_for_words(x, count) for x in self._text_samples(pages)]
+        found = [part for part in found if part is not None]
+        return float(np.median(found)) if found else None
+
+    def _text_samples(self, pages: int) -> list:
+        """The layouts of up to `pages` sample pages with running text, from
+        the middle of the book outwards."""
         found = []
-        sample = self._sample_pages()
-        for i in sorted(sample, key=lambda i: abs(i - self.page_count / 2)):
-            a = self.segment(i)
-            part = width_for_words(a.layout, count)
-            if part is not None:
-                found.append(part)
+        for i in sorted(self._sample_pages(), key=lambda i: abs(i - self.page_count / 2)):
+            layout = self.segment(i).layout
+            if full_lines(layout) >= 3:
+                found.append(layout)
                 if len(found) == pages:
                     break
-        return float(np.median(found)) if found else None
+        return found
+
+    def usual_page(self, pages: int = 3) -> Usual | None:
+        """What a page of running text has in this book (see :mod:`page_segmentation.display`)."""
+        return usual_page(self._text_samples(pages))
 
     @staticmethod
     def default_detector() -> LayoutDetector | None:

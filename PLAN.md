@@ -557,6 +557,10 @@ Next, in this order:
 41m. Library (`android/app/library.py`): the app keeps its own copies of the books with covers and progress; add several at
     once, remove (what was remembered is kept), Android's back gesture leads from the book to the library. Books chosen
     before are brought in from the picker's temporary folder at the first start.
+41n. (2026-12-26) Pages to look at (covers, title pages, plates, empty pages) are shown as printed (`page_segmentation/
+    display.py`: less than three full lines and few words, or only specks); a button switches between the page as printed
+    (pinch to enlarge) and reflowed. Checked on 13 books. New books: zorich_old1/2.djvu (scans with dark edges and
+    specks), zorich_new1/2.pdf (new editions of the same volumes, not scanned).
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports
