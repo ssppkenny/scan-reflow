@@ -595,6 +595,11 @@ Next, in this order:
     on none. Found by comparing with KOReader's reflow on 26 pages (reports/koreader/, not in git). Left: a bracket of
     functions 26, the brace of zorich_new2 452, signs at the ends of lines (zorich_old2 164, 488), numbers of contents
     pages (old1 4, new1 4), step numbers over "=" in numbers_and_logic 65.
+41u. (2026-12-26) All lost ink of the checks looked through. Back: the "и" alone between two formulas (up to two letters from the
+    text's edge, also beside a tall formula), conditions under "lim" in signs too small for letters (`_loose_rows`, tried by
+    `_limit_lines`), tall signs at the start or end of a line within the text column. Lost ink better on 11 pages, worse on
+    none; six of ten new places were on pages not looked at before. Left: zorich_old1 92 ("и"), 132, 276, 396, kolmogorov
+    68 (lim), zorich_new1 80 ("или"), braces and matrix brackets over two lines, zorich_old2 488 as a whole.
 41. Reading-order breaks (Clausner 2013).
 42. Relations of fractions and superscripts (Zanibbi 2013).
 check-epub to improve: a page whose last words also occur further on is aligned too far and reports

@@ -916,13 +916,16 @@ def _recover_missed_text(ink_labels, boxes, owner, pm: PageMetrics, text_extent=
         centred = (text_extent is not None and whole
                    and text_extent[0] <= box[0] and box[2] <= text_extent[1]
                    and abs((box[0] + box[2]) - (text_extent[0] + text_extent[1])) / 2.0 <= pm.word_gap_hi)
-        joins = (text_extent is not None and whole and abs(box[0] - text_extent[0]) <= pm.char_h and pm.pitch > 0
+        joins = (text_extent is not None and whole and pm.pitch > 0
+                 and -pm.char_h <= box[0] - text_extent[0] <= 2 * pm.char_h
                  and len(letters) == 1 and boxes[letters[0], 3] - boxes[letters[0], 1] <= boxes[letters[0], 2]
                  - boxes[letters[0], 0] + pm.letter_gap
                  # (the limit of an integral stands right under it)
                  and not ((np.minimum(text_owned[:, 2], box[2]) > np.maximum(text_owned[:, 0], box[0]))
                           & (np.maximum(text_owned[:, 1] - box[3], box[1] - text_owned[:, 3]) < pm.char_lo / 2)).any()
-                 and any(-pm.char_h <= max(box[1] - f[3], f[1] - box[3]) <= 2 * pm.pitch for f in formulas))
+                 and any(max(box[1] - f[3], f[1] - box[3]) <= 2 * pm.pitch
+                         and (max(box[1] - f[3], f[1] - box[3]) >= -pm.char_h or f[0] - box[2] > pm.word_gap_hi)
+                         for f in formulas))
         led = text_extent is not None and box[0] >= text_extent[1] and _after_dots(box, boxes, letters, pm)
         if not (in_text_row or has_word or centred or joins or led):
             # a lone mark is text only in a row of text (the short word "с"
@@ -1631,7 +1634,7 @@ def _attach_tall_signs(built, dropped, boxes, hs, pm: PageMetrics) -> None:
     """Give tall ink within a text line (a root over a fraction, a brace) to
     that line (in place). It was left out as a frame or a blot, but most
     letters at a frame are not of one line, and a blot at the edge of the
-    page has letters on one side only.
+    page stands outside the block.
     """
     placed = {int(c) for _r, _ids, _rm, lc, _g in built for l in lc for c in l}
     reach = max(pm.word_gap_hi, pm.char_h)
@@ -1655,11 +1658,34 @@ def _attach_tall_signs(built, dropped, boxes, hs, pm: PageMetrics) -> None:
         if 2 * n <= sum(f[0] for f in found):
             continue
         off = abs(float(np.median((letters[:, 1] + letters[:, 3]) / 2)) - mid)
-        if off <= pm.char_h and near[:, 0].min() < x0 and near[:, 2].max() > x1:
+        # (at the start or end of its line it stands among the lines of the block)
+        column = _union(boxes[np.concatenate([np.asarray(l) for l in lc])])
+        if off <= pm.char_h and (near[:, 0].min() < x0 or x0 >= column[0] - pm.char_h) and (
+                near[:, 2].max() > x1 or x1 <= column[2] + pm.char_h):
             lc[i] = list(lc[i]) + [c]
 
 
-def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
+def _loose_rows(built, owner, boxes, hs, pm: PageMetrics) -> list[np.ndarray]:
+    """Rows of signs that belong to no region and are too small for letters
+    of the text: the "E ∋ x → a" under a "lim" may be one."""
+    placed = {int(c) for _r, _ids, _rm, lc, _g in built for l in lc for c in l}
+    size = np.maximum(hs, boxes[:, 2] - boxes[:, 0])
+    ids = [int(c) for c in np.nonzero((owner < 0) & (size >= pm.char_lo / 2) & (hs <= pm.char_hi)
+                                      & (size <= 2 * pm.char_h))[0] if int(c) not in placed]
+    rows: list[list[int]] = []
+    for c in sorted(ids, key=lambda c: int(boxes[c, 0])):
+        for row in rows:
+            last = boxes[row[-1]]
+            if boxes[c, 0] - last[2] <= pm.char_h and any(_same_row(boxes[c], boxes[d]) for d in row):
+                row.append(c)
+                break
+        else:
+            rows.append([c])
+    # (a lone piece much lower than a letter is a speck or a dash)
+    return [np.array(r) for r in rows if hs[r].max() >= pm.char_lo * (1 / 2 if len(r) > 1 else 2 / 3)]
+
+
+def _limit_lines(built, boxes, hs, pm: PageMetrics, loose=()) -> set[int]:
     """Give lines that hold nothing but limits to the line of their signs (in
     place). Returns the components moved.
 
@@ -1667,11 +1693,15 @@ def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
     its own. Every piece of such a line (parted by more than a letter is high)
     stands centred close under or over a sign taller than letters; or, under
     a word like "lim", it is lower than letters with a stem and nearer to the
-    word than the lines of the page are to each other.
+    word than the lines of the page are to each other. The `loose` rows of
+    signs no region has are tried as well, and stay out if they fit nowhere.
     """
+    extra = len(built)
+    built = [*built, *((None, r, pm, [r], None) for r in loose)]
     lines = [(bi, li, np.asarray(l, dtype=np.int64)) for bi, (_r, _ids, _rm, lc, _g) in enumerate(built)
              for li, l in enumerate(lc) if len(l)]
-    letters = np.concatenate([hs[l] for *_, l in lines]) if lines else np.zeros(0)
+    sure = sum(bi < extra for bi, *_ in lines)  # the lines of the text come first
+    letters = np.concatenate([hs[l] for *_, l in lines[:sure]]) if sure else np.zeros(0)
     letters = letters[letters >= pm.char_lo]
     if len(letters) == 0 or pm.pitch <= 0:
         return set()
@@ -1688,7 +1718,7 @@ def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
             else:
                 pieces.append(tuple(lb[k]))
         best = None
-        for bj, lj, t in lines:
+        for bj, lj, t in lines[:sure]:
             if (bj, lj) == (bi, li):
                 continue
             tb = boxes[t]
@@ -1714,8 +1744,9 @@ def _limit_lines(built, boxes, hs, pm: PageMetrics) -> set[int]:
                 if best is None or total < best[0]:
                     best = (total, bj, lj)
         # (a footnote rule is wider than any limit)
-        if best is None and len(pieces) == 1 and hs[l].max() <= 1.05 * x and pieces[0][2] - pieces[0][0] <= 6 * x:
-            best = _under_word(pieces[0], l, lines, (bi, li), boxes, hs, x, pm)
+        if best is None and len(pieces) == 1 and hs[l].max() <= 1.05 * x and (
+                pieces[0][2] - pieces[0][0] <= 6 * x or bi >= extra and len(l) > 1):
+            best = _under_word(pieces[0], l, lines[:sure], (bi, li), boxes, hs, x, pm, 0.8 if bi < extra else 1.0)
         if best is not None:
             moves.append((bi, li, best[1], best[2]))
     gone = {(bi, li) for bi, li, *_ in moves}
@@ -1886,7 +1917,7 @@ def _box_overlap(a, b) -> float:
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 
 
-def _under_word(piece, own, lines, me, boxes, hs, x: float, pm: PageMetrics):
+def _under_word(piece, own, lines, me, boxes, hs, x: float, pm: PageMetrics, reach: float = 0.8):
     """The line with the word ("lim") that `piece` is centred under, or None.
     Its letters are smaller than those of that line."""
     x0, y0, x1, y1 = piece
@@ -1907,7 +1938,7 @@ def _under_word(piece, own, lines, me, boxes, hs, x: float, pm: PageMetrics):
             continue
         foot = float(np.median(tb[over, 3]))
         # nearer than the next line of text would be
-        if not 0 <= y0 - foot <= x or y1 - foot > 0.8 * pm.pitch:
+        if not 0 <= y0 - foot <= x or y1 - foot > reach * pm.pitch:
             continue
         # the letters over it are a word of their own, with it in the middle
         a, b = float(tb[over, 0].min()), float(tb[over, 2].max())
@@ -5080,7 +5111,7 @@ def analyze_page(gray: np.ndarray, regions: list[Region],
             return analyze_page(gray, found + missed, second_pass=True, cut=cut)
     _rescue_marks(built, owner, boxes, hs, pm)
     _attach_dashes(built, regions, owner, boxes, hs, pm)
-    limits = _limit_lines(built, boxes, hs, pm)
+    limits = _limit_lines(built, boxes, hs, pm, _loose_rows(built, owner, boxes, hs, pm))
     _attach_brackets(built, regions, owner, boxes, hs, labels, pm)
     _attach_tall_signs(built, dropped, boxes, hs, pm)
     limits |= _attach_limits(built, owner, boxes, hs, pm)
